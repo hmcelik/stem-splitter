@@ -64,6 +64,11 @@ QProgressBar::chunk { background: #3d6ff0; border-radius: 4px; }
 QFrame#stemRow { background: #1e2125; border: 1px solid #2c3036; border-radius: 6px; }
 QFrame#stemRow:hover { border-color: #3d6ff0; }
 QLabel { background: transparent; }
+QCheckBox { background: transparent; }
+QCheckBox::indicator { width: 14px; height: 14px; border: 1px solid #5c636b; border-radius: 4px; background: #1e2125; }
+QCheckBox::indicator:hover { border-color: #3d6ff0; }
+QCheckBox::indicator:checked { background: #3d6ff0; border-color: #3d6ff0; }
+QCheckBox::indicator:disabled { border-color: #2c3036; }
 QLabel#muted { color: #8a929c; }
 QScrollArea > QWidget > QWidget { background: transparent; }
 """.replace("font-size: 10pt", f"font-size: {PT['base']}pt")
