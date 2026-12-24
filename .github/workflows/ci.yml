@@ -6,7 +6,13 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
+  macos:
+    uses: ./.github/workflows/build-macos.yml
+
   windows:
     runs-on: windows-latest
     timeout-minutes: 40
@@ -21,10 +27,13 @@ jobs:
       - name: Install (CPU PyTorch)
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
+          python -m pip install -r requirements.txt pytest
 
       - name: Import check
         run: python -c "import onnxruntime, audio_separator.separator; from stemsplitter import engine, gui, __version__; print('Stem Splitter', __version__)"
+
+      - name: Unit tests
+        run: python -m pytest -q tests/test_app.py
 
       - name: Cache models
         uses: actions/cache@v4

@@ -1,0 +1,58 @@
+name: Build macOS app
+
+# Builds the Apple Silicon .dmg and checks that the packaged app works. Used by CI and Release.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Build
+        run: ./packaging/build_macos.sh
+
+      - name: Cache models
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Application Support/StemSplitter/models
+          key: models-macos-htdemucs_ft
+
+      # Runs from the mounted .dmg with a bare PATH, like an app started from Finder.
+      - name: Smoke test the packaged app (separation + null test)
+        run: |
+          mkdir -p /tmp/dmg
+          hdiutil attach dist/*.dmg -nobrowse -mountpoint /tmp/dmg
+          env -i HOME="$HOME" TMPDIR="$TMPDIR" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+            "$PWD/build/venv/bin/python" tests/smoke_test.py demucs4 \
+            --app "/tmp/dmg/Stem Splitter.app/Contents/MacOS/Stem Splitter"
+
+      - name: Check that the window opens
+        run: |
+          open "/tmp/dmg/Stem Splitter.app"
+          sleep 45
+          pgrep -f "Stem Splitter.app/Contents/MacOS" || { cat ~/Library/Application\ Support/StemSplitter/app.log; exit 1; }
+          screencapture -x dist/window.png || true
+          cat ~/Library/Application\ Support/StemSplitter/app.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg
+          path: dist/*.dmg
+          compression-level: 0
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-window
+          path: dist/window.png
+          if-no-files-found: ignore
