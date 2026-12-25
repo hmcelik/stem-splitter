@@ -403,7 +403,19 @@ class Engine:
             mix = np.vstack([mix, mix])
         elif orig_channels > 2:
             log.warning("%d-channel file - downmixing to stereo", orig_channels)
-            mix = np.vstack([mix[0::2].mean(0), mix[1::2].mean(0)])
+            # load_audio has no channel labels: assume the usual quad, 5.1 or 7.1
+            # order (FL, FR, [FC, LFE,] BL, BR, [SL, SR]). Omit LFE in stereo.
+            half_power = np.float32(np.sqrt(0.5))
+            if orig_channels == 4:
+                mix = mix[:2] + half_power * mix[2:4]
+            elif orig_channels in (6, 8):
+                stereo = mix[:2] + half_power * (mix[2] + mix[4:6])
+                if orig_channels == 8:
+                    stereo += half_power * mix[6:8]
+                mix = stereo
+            else:
+                log.warning("Unknown channel layout - averaging alternating channels")
+                mix = np.vstack([mix[0::2].mean(0), mix[1::2].mean(0)])
 
         # Models are trained on music around typical mastering levels. Scale the input to
         # a fixed peak (pure float gain, lossless) and undo it on the way out.

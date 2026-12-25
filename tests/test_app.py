@@ -63,6 +63,46 @@ def test_progress_moves_within_a_pass_and_never_goes_back(monkeypatch, song, tmp
     assert np.max(np.abs(x - total)) < 1e-5
 
 
+# Equal-power contribution to stereo, i.e. -3 dB.
+HALF_POWER = np.sqrt(0.5)
+
+
+@pytest.mark.parametrize("weights", [
+    [[1]],                                                   # mono
+    [[1, 0], [0, 1]],                                        # stereo
+    [[0.5, 0], [0, 1], [0.5, 0]],                            # unknown 3-channel layout
+    [[1, 0], [0, 1], [HALF_POWER, 0], [0, HALF_POWER]],       # quad
+    [[1, 0], [0, 1], [HALF_POWER, HALF_POWER], [0, 0],
+     [HALF_POWER, 0], [0, HALF_POWER]],                       # 5.1
+    [[1, 0], [0, 1], [HALF_POWER, HALF_POWER], [0, 0],
+     [HALF_POWER, 0], [0, HALF_POWER], [HALF_POWER, 0], [0, HALF_POWER]],  # 7.1
+], ids=["mono", "stereo", "unknown", "quad", "5.1", "7.1"])
+def test_downmix_keeps_channel_levels_and_residual(monkeypatch, tmp_path, weights):
+    channels = len(weights)
+    # Isolated channel blocks, then all channels together. Float levels may exceed 1.
+    x = np.vstack([np.eye(channels), np.ones((1, channels))]).astype(np.float32)
+    x = np.repeat(x, 1024, axis=0) * np.float32(1.25)
+    expected = x @ np.asarray(weights, dtype=np.float32)
+    song = tmp_path / "surround.wav"
+    sf.write(str(song), x, 48000, subtype="FLOAT")
+    job = eng.Job(song, tmp_path / "out", preset="sw6", residual="file")
+
+    res = make_engine(monkeypatch, FakeSeparator()).run(job)
+    assert res.sample_rate == 48000 and "residual" in res.stems
+    stems = {}
+    for name, path in res.stems.items():
+        data, sr = sf.read(str(path), dtype="float32", always_2d=True)
+        assert sr == 48000 and sf.info(str(path)).subtype == "FLOAT"
+        assert data.dtype == np.float32 and data.shape == expected.shape
+        stems[name] = data
+
+    # The fake model shares the mix between stems. Compare the steady part of each block,
+    # away from the resampler's transitions, to check what the model actually received.
+    leaves = sum(s for n, s in stems.items() if n != "residual")
+    np.testing.assert_allclose(leaves[512::1024], expected[512::1024], atol=1e-5)
+    np.testing.assert_allclose(sum(stems.values()), expected, atol=1e-5)
+
+
 def test_cancel_stops_in_the_middle_of_a_model(monkeypatch, song, tmp_path):
     fake = FakeSeparator()
     e = make_engine(monkeypatch, fake)
