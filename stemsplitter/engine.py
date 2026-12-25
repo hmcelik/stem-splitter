@@ -56,9 +56,17 @@ def models_dir() -> Path:
     return p
 
 
+_ffmpeg_lock = threading.Lock()
+
+
 def ensure_ffmpeg() -> str:
     """audio-separator requires an `ffmpeg` executable on PATH. If none is installed,
     use the binary shipped with the imageio-ffmpeg wheel."""
+    with _ffmpeg_lock:      # the window decodes previews while the engine runs
+        return _find_ffmpeg()
+
+
+def _find_ffmpeg() -> str:
     found = shutil.which("ffmpeg")
     if found:
         return found
@@ -180,6 +188,30 @@ class Result:
 
 class Cancelled(Exception):
     pass
+
+
+def expected_stems(job: Job) -> tuple[list[str], set[str]]:
+    """The stems `Engine.run` will write for this job, in order, and which of them are full
+    stems that are also split into the ones after them."""
+    names = list(PRESETS[job.preset].stems)
+    full: set[str] = set()
+
+    def split(key, children):
+        i = names.index(key)
+        names[i:i + 1] = ([key] if job.keep_full else []) + children
+        if job.keep_full:
+            full.add(key)
+
+    if job.split_vocals and "vocals" in names:
+        split("vocals", ["lead vocals", "backing vocals"])
+    if job.dereverb:
+        key = "lead vocals" if "lead vocals" in names else "vocals"
+        split(key, [f"{key} dry", f"{key} reverb"])
+    if job.split_drums and "drums" in names:
+        split("drums", list(DRUM_PIECES.values()))
+    if job.residual == "file":
+        names.append("residual")
+    return names, full
 
 
 # --------------------------------------------------------------------------------------

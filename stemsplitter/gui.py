@@ -3,75 +3,38 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
+import time
 import traceback
 from dataclasses import dataclass
 from pathlib import Path
 
-import numpy as np
 import soundfile as sf
-from PySide6.QtCore import QMimeData, QObject, QSettings, Qt, QThread, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QDrag, QFont
-from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtCore import QObject, QSettings, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QFontMetrics, QIcon, QKeySequence, QPainter
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame, QGroupBox,
-    QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
-    QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSplitter,
-    QVBoxLayout, QWidget,
+    QApplication, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
+    QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+    QScrollArea, QScrollBar, QSizePolicy, QSplitter, QVBoxLayout, QWidget,
 )
 
 from . import engine as eng
+from . import theme
+from .player import MASTER, Player
+from .theme import SOFT, TEXT, font
+from .widgets import (
+    AUDIO_EXT, SONG, Check, ComboBox, Fader, Meter, Overview, OverviewLoader, Ruler, SmallButton,
+    SongList, Timeline, Track, TrackHeader, audio_paths, clock, long_clock, show_db,
+)
 
-AUDIO_EXT = {".wav", ".flac", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".aif", ".aiff", ".wma", ".alac"}
+REPO = "https://github.com/hmcelik/stem-splitter"
 
-STEM_COLORS = {
-    "vocals": "#e8557a", "drums": "#f0a030", "bass": "#4fa3e0", "guitar": "#7ac74f",
-    "piano": "#b07ae0", "other": "#9aa3ad", "instrumental": "#46c2b5", "residual": "#666e78",
-    "lead vocals": "#ff6f91", "backing vocals": "#c94f72",
-    "kick": "#f5b041", "snare": "#e59866", "toms": "#d68910", "hi-hat": "#f7dc6f",
-    "ride": "#eacd76", "crash": "#d4ac0d",
-}
-
-
-def stem_color(name: str) -> str:
-    if name in STEM_COLORS:
-        return STEM_COLORS[name]
-    for k, c in STEM_COLORS.items():      # "lead vocals dry" -> "lead vocals"
-        if name.startswith(k):
-            return c
-    return "#888"
-
-
-# Qt points are 1/96 inch on Windows but 1/72 inch on a Mac, so the same size needs more of them.
-PT = {"small": 11, "base": 13, "title": 14} if eng.IS_MAC else {"small": 9, "base": 10, "title": 11}
-
-STYLE = """
-QWidget { background: #17191d; color: #e6e8eb; font-size: 10pt; }
-QGroupBox { border: 1px solid #2c3036; border-radius: 6px; margin-top: 14px; padding: 8px; }
-QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; color: #9aa3ad; }
-QPushButton { background: #262a30; border: 1px solid #353a42; border-radius: 5px; padding: 6px 12px; }
-QPushButton:hover { background: #30353d; }
-QPushButton:disabled { color: #5c636b; }
-QPushButton#primary { background: #3d6ff0; border: none; font-weight: 600; padding: 8px 18px; }
-QPushButton#primary:hover { background: #5280ff; }
-QPushButton#primary:disabled { background: #2a3550; color: #7d8697; }
-QComboBox, QListWidget, QPlainTextEdit { background: #1e2125; border: 1px solid #2c3036; border-radius: 5px; padding: 4px; }
-QListWidget::item:selected { background: #2b3d66; }
-QProgressBar { background: #1e2125; border: 1px solid #2c3036; border-radius: 5px; text-align: center; height: 18px; }
-QProgressBar::chunk { background: #3d6ff0; border-radius: 4px; }
-QFrame#stemRow { background: #1e2125; border: 1px solid #2c3036; border-radius: 6px; }
-QFrame#stemRow:hover { border-color: #3d6ff0; }
-QLabel { background: transparent; }
-QCheckBox { background: transparent; }
-QCheckBox::indicator { width: 14px; height: 14px; border: 1px solid #5c636b; border-radius: 4px; background: #1e2125; }
-QCheckBox::indicator:hover { border-color: #3d6ff0; }
-QCheckBox::indicator:checked { background: #3d6ff0; border-color: #3d6ff0; }
-QCheckBox::indicator:disabled { border-color: #2c3036; }
-QLabel#muted { color: #8a929c; }
-QScrollArea > QWidget > QWidget { background: transparent; }
-""".replace("font-size: 10pt", f"font-size: {PT['base']}pt")
+# Short names for the engine's presets, whose descriptions are shown below the list.
+MODES = {"max6": "6 stems, maximum", "sw6": "6 stems, faster", "demucs4": "4 stems, Demucs",
+         "vox2": "Vocals / instrumental"}
 
 
 # --------------------------------------------------------------------------------------
@@ -132,310 +95,433 @@ class Worker(QObject):
 
 
 # --------------------------------------------------------------------------------------
-# Stem row (play / save / drag-to-DAW)
+# Small parts
 # --------------------------------------------------------------------------------------
 
-class StemRow(QFrame):
-    play_requested = Signal(object)   # self
+@dataclass
+class SongEntry:
+    path: Path
+    state: str = "new"      # new, waiting, running, done, failed, cancelled
+    status: str = ""
+    info: str = ""          # length and format, once measured
+    progress: float = 0.0
+    started: float = 0.0
+    job: eng.Job | None = None
+    result: eng.Result | None = None
+    out_name: str = ""      # name of the song's folder inside the output folder
 
-    def __init__(self, name: str, path: Path, full: bool = False, parent=None):
-        super().__init__(parent)
-        self.setObjectName("stemRow")
-        self.name, self.path = name, path
-        self._drag_start = None
-        self.setToolTip("Drag this row straight into your DAW or a folder")
-
-        info = sf.info(str(path))
-        try:
-            data, _ = sf.read(str(path), dtype="float32", always_2d=True)
-            peak = float(np.max(np.abs(data))) if data.size else 0.0
-            rms = float(np.sqrt(np.mean(data**2))) if data.size else 0.0
-        except Exception:
-            peak = rms = 0.0
-        peak_db = eng.db(peak)
-        rms_db = eng.db(rms)
-
-        swatch = QLabel()
-        swatch.setFixedSize(6, 34)
-        swatch.setStyleSheet(f"background:{stem_color(name)}; border-radius:3px;")
-
-        title = QLabel(name[:1].upper() + name[1:])
-        if full:
-            title.setText(title.text() + "   <span style='color:#8a929c;font-weight:normal;font-size:%dpt'>"
-                          "full stem - also split into the stems below</span>" % PT["small"])
-        f = QFont(); f.setPointSize(PT["title"]); f.setBold(True)
-        title.setFont(f)
-        meta = QLabel(f"{info.samplerate/1000:g} kHz · {info.subtype_info} · peak {peak_db:+.1f} dBFS · RMS {rms_db:.1f} dBFS")
-        meta.setObjectName("muted")
-        if rms_db < -60 and not full:
-            title.setText(title.text() + "   <span style='color:#8a929c;font-weight:normal;font-size:%dpt'>near-silent - probably not in this song</span>" % PT["small"])
-
-        text = QVBoxLayout(); text.setSpacing(0)
-        text.addWidget(title); text.addWidget(meta)
-
-        self.play_btn = QPushButton("▶  Play")
-        self.play_btn.setFixedWidth(90)
-        self.play_btn.clicked.connect(lambda: self.play_requested.emit(self))
-        save_btn = QPushButton("Save as…")
-        save_btn.clicked.connect(self.save_as)
-        show_btn = QPushButton("Show")
-        show_btn.clicked.connect(lambda: reveal_in_folder(self.path))
-
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(8, 6, 8, 6)
-        lay.addWidget(swatch)
-        lay.addLayout(text, 1)
-        lay.addWidget(self.play_btn)
-        lay.addWidget(save_btn)
-        lay.addWidget(show_btn)
-        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-        self.setMinimumHeight(max(self.sizeHint().height(), 56))
-
-    def set_playing(self, playing: bool):
-        self.play_btn.setText("■  Stop" if playing else "▶  Play")
-
-    def save_as(self):
-        start = str(Path(QSettings().value("last_save_dir", str(Path.home()))) / self.path.name)
-        filters = "Same as source (*%s);;WAV 32-bit float (*.wav);;WAV 24-bit (*.wav);;FLAC 24-bit (*.flac)" % self.path.suffix
-        dest, chosen = QFileDialog.getSaveFileName(self, f"Save {self.name}", start, filters)
-        if not dest:
-            return
-        dest = Path(dest)
-        QSettings().setValue("last_save_dir", str(dest.parent))
-        try:
-            if chosen.startswith("Same"):
-                shutil.copy2(self.path, dest)
-            else:
-                fmt = chosen.split(" (")[0]
-                data, sr = sf.read(str(self.path), dtype="float32", always_2d=True)
-                eng.write_audio(dest, data.T, sr, fmt)
-        except Exception as e:
-            QMessageBox.critical(self, "Save failed", str(e))
-
-    # drag the file out into a DAW / Explorer
-    def mousePressEvent(self, e):
-        if e.button() == Qt.LeftButton:
-            self._drag_start = e.position().toPoint()
-        super().mousePressEvent(e)
-
-    def mouseMoveEvent(self, e):
-        if self._drag_start is None or not (e.buttons() & Qt.LeftButton):
-            return
-        if (e.position().toPoint() - self._drag_start).manhattanLength() < QApplication.startDragDistance():
-            return
-        mime = QMimeData()
-        mime.setUrls([QUrl.fromLocalFile(str(self.path))])
-        drag = QDrag(self)
-        drag.setMimeData(mime)
-        drag.exec(Qt.CopyAction)
-        self._drag_start = None
+    def set(self, state: str, status: str):
+        self.state, self.status = state, status
 
 
-def reveal_in_folder(path: Path):
-    if os.name == "nt":
-        subprocess.Popen(["explorer", "/select,", str(path)])
-    elif eng.IS_MAC:
-        subprocess.Popen(["open", "-R", str(path)])
-    else:
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
+class Title(QLabel):
+    """One line of text, shortened with an ellipsis when it doesn't fit."""
+
+    def __init__(self, px: int, weight: QFont.Weight):
+        super().__init__()
+        self.setTextFormat(Qt.PlainText)
+        self.setFont(font(px, weight))
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setPen(self.palette().windowText().color())
+        text = QFontMetrics(self.font()).elidedText(self.text(), Qt.ElideRight, self.width())
+        p.drawText(self.rect(), Qt.AlignLeft | Qt.AlignVCenter, text)
+
+
+class TimeDisplay(QWidget):
+    """Position and length, like the counter of a tape machine."""
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedSize(196, 32)
+        self.now, self.length = 0.0, 0.0
+
+    def show_time(self, now: float, length: float):
+        self.now, self.length = now, length
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(QColor(theme.EDGE))
+        p.setBrush(QColor(theme.LANE))
+        p.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 3, 3)
+        p.setPen(QColor(TEXT if self.length else theme.FAINT))
+        p.setFont(font(18, QFont.Medium, tabular=True))
+        p.drawText(self.rect().adjusted(12, 0, 0, 0), Qt.AlignVCenter, long_clock(self.now))
+        p.setPen(QColor(SOFT if self.length else theme.FAINT))
+        p.setFont(font(12, tabular=True))
+        p.drawText(self.rect().adjusted(0, 1, -12, 0), Qt.AlignVCenter | Qt.AlignRight, clock(self.length))
+
+
+def label(text: str = "", soft: bool = False, px: int = 13, weight=QFont.Normal, wrap: bool = False) -> QLabel:
+    w = QLabel(text)
+    w.setTextFormat(Qt.PlainText)
+    w.setFont(font(px, weight))
+    w.setWordWrap(wrap)
+    if soft:
+        w.setObjectName("soft")
+    return w
+
+
+def button(text: str, action, kind: str = "") -> QPushButton:
+    w = QPushButton(text)
+    if kind:
+        w.setObjectName(kind)
+    if kind == "primary":
+        w.setFont(font(13, QFont.DemiBold))
+    w.setFocusPolicy(Qt.TabFocus)       # a click must not take the space bar away from the player
+    w.clicked.connect(lambda: action())
+    return w
+
+
+def bar(height: int) -> tuple[QWidget, QHBoxLayout]:
+    w = QWidget()
+    w.setObjectName("bar")
+    w.setFixedHeight(height)
+    lay = QHBoxLayout(w)
+    lay.setContentsMargins(10, 0, 10, 0)
+    lay.setSpacing(6)
+    return w, lay
+
+
+def line(vertical: bool = False) -> QFrame:
+    w = QFrame()
+    w.setStyleSheet(f"background: {theme.EDGE};")
+    w.setFixedWidth(1) if vertical else w.setFixedHeight(1)
+    return w
+
+
+def column(*parts) -> QWidget:
+    w = QWidget()
+    lay = QVBoxLayout(w)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(0)
+    for part in parts:
+        lay.addLayout(part) if isinstance(part, QHBoxLayout) else lay.addWidget(part)
+    return w
 
 
 # --------------------------------------------------------------------------------------
 # Main window
 # --------------------------------------------------------------------------------------
 
-@dataclass
-class SongEntry:
-    path: Path
-    status: str = "Queued"
-    result: eng.Result | None = None
-    out_name: str = ""      # name of the song's folder inside the output folder
-
-
-class DropList(QListWidget):
-    files_dropped = Signal(list)
-
-    def __init__(self):
-        super().__init__()
-        self.setAcceptDrops(True)
-        self.setDragDropMode(QListWidget.DropOnly)
-
-    def dragEnterEvent(self, e):
-        if e.mimeData().hasUrls():
-            e.acceptProposedAction()
-
-    def dragMoveEvent(self, e):
-        if e.mimeData().hasUrls():
-            e.acceptProposedAction()
-
-    def dropEvent(self, e):
-        paths = []
-        for u in e.mimeData().urls():
-            p = Path(u.toLocalFile())
-            if p.is_dir():
-                paths += [q for q in sorted(p.iterdir()) if q.suffix.lower() in AUDIO_EXT]
-            elif p.suffix.lower() in AUDIO_EXT:
-                paths.append(p)
-        self.files_dropped.emit(paths)
-        e.acceptProposedAction()
-
-
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         from . import __version__
         self.setWindowTitle(f"Stem Splitter {__version__}")
-        self.resize(1100, 720)
+        self.resize(1320, 820)
+        self.setMinimumSize(1040, 640)
+        self.setAcceptDrops(True)
         self.settings = QSettings()
         self.engine = eng.Engine()
         self.songs: list[SongEntry] = []
         self.thread: QThread | None = None
         self.worker: Worker | None = None
         self.running_indices: list[int] = []
+        self.current: SongEntry | None = None       # being split
+        self._loading_model = False
+        self._cancelled = False
         self._awake: subprocess.Popen | None = None
 
-        self.player: QMediaPlayer | None = None     # created on first Play
-        self.audio_out = None
-        self.playing_row: StemRow | None = None
+        self.shown: SongEntry | None = None
+        self.tracks: list[Track] = []
+        self._loaded: dict[str, Path] = {}          # what the player has open
+        self.timeline = Timeline(self)
+        self.overviews = OverviewLoader(self)
+        self.overviews.ready.connect(self._on_overview)
+        self.player = Player(self)
+        self.player.position.connect(self._on_position)
+        self.player.levels.connect(self._on_levels)
+        self.player.playing.connect(self._on_playing)
+        self.player.failed.connect(self.notify)
+        self.timeline.seek.connect(self.player.seek)
+        self.timeline.changed.connect(self._sync_scroll)
+        self.timeline.loop_changed.connect(self._on_loop)
 
         self._build_ui()
-        self.device_label.setText("Device: " + eng.Engine.device_info())
+        self._restore_settings()
+        self.device_label.setText(eng.Engine.device_info())
+        self.clock = QTimer(self)
+        self.clock.setInterval(1000)
+        self.clock.timeout.connect(self._show_progress)
+        self.show_song(-1)
+        self._apply_mix()
 
     # -- UI -----------------------------------------------------------------------
     def _build_ui(self):
-        # Left: queue + settings
-        self.queue = DropList()
-        self.queue.files_dropped.connect(self.add_files)
+        self._build_log()
+        self._build_actions()
+        split = QSplitter(Qt.Horizontal)
+        split.setHandleWidth(1)
+        split.setChildrenCollapsible(False)
+        for w, stretch in ((self._build_browser(), 0), (self._build_tracks_area(), 1), (self._build_settings(), 0)):
+            split.addWidget(w)
+            split.setStretchFactor(split.count() - 1, stretch)
+        split.setSizes([226, 810, 284])
+        self.setCentralWidget(column(self._build_toolbar(), line(), split, line(), self._build_status_bar()))
+
+    def _build_toolbar(self) -> QWidget:
+        w, lay = bar(50)
+        lay.addWidget(button("Add songs…", self.pick_files))
+        lay.addStretch(1)
+        self.start_btn = SmallButton("start", "Go to the start (Home)", size=(34, 28), checkable=False)
+        self.start_btn.clicked.connect(lambda: self.player.seek(0.0))
+        self.play_btn = SmallButton("play", "Play or pause (Space)", size=(46, 28), checkable=False)
+        self.play_btn.clicked.connect(self.player.toggle)
+        self.loop_btn = SmallButton("loop", "Loop (L). Drag along the ruler to choose the part.", size=(34, 28))
+        self.loop_btn.clicked.connect(self._toggle_loop)
+        self.time = TimeDisplay()
+        for b in (self.start_btn, self.play_btn, self.loop_btn):
+            lay.addWidget(b)
+        lay.addSpacing(8); lay.addWidget(self.time); lay.addSpacing(14)
+        self.master_meter = Meter(vertical=False)
+        self.master = Fader("Output level"); self.master.setFixedWidth(110)
+        self.master_db = label(soft=True, px=11); self.master_db.setFont(font(11, tabular=True))
+        self.master_db.setFixedWidth(36)
+        self.master.valueChanged.connect(self._apply_mix)
+        lay.addWidget(self.master_meter); lay.addSpacing(6); lay.addWidget(self.master); lay.addWidget(self.master_db)
+        lay.addStretch(1)
+        self.export_all_btn = button("Export all…", self.export_all)
+        self.open_folder_btn = button("Open folder", self.open_song_folder)
+        more = QPushButton("•••"); more.setAccessibleName("Menu"); more.setFocusPolicy(Qt.TabFocus)
+        more.setMenu(self._fill_menu(QMenu(self)))
+        for b in (self.export_all_btn, self.open_folder_btn, more):
+            lay.addWidget(b)
+        return w
+
+    def _build_browser(self) -> QWidget:
+        self.queue = SongList()
         self.queue.currentRowChanged.connect(self.show_song)
-        self.queue.setMinimumWidth(300)
+        self.queue.remove_requested.connect(self.remove_selected)
+        self.queue.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.queue.customContextMenuRequested.connect(self._song_menu)
+        head, lay = bar(25)
+        lay.setContentsMargins(12, 0, 4, 0)
+        self.songs_label = label("Songs", px=12, weight=QFont.DemiBold)
+        self.remove_btn = button("Remove", self.remove_selected, "plain")
+        self.remove_btn.setFont(font(12))
+        lay.addWidget(self.songs_label, 1); lay.addWidget(self.remove_btn)
+        w = column(head, line(), self.queue)
+        w.setMinimumWidth(180); w.setMaximumWidth(400)
+        return w
 
-        add_btn = QPushButton("Add songs…"); add_btn.clicked.connect(self.pick_files)
-        rm_btn = QPushButton("Remove"); rm_btn.clicked.connect(self.remove_selected)
-        qbtns = QHBoxLayout(); qbtns.addWidget(add_btn); qbtns.addWidget(rm_btn)
+    def _build_tracks_area(self) -> QWidget:
+        self.song_title = Title(12, QFont.DemiBold)
+        corner, lay = bar(25)
+        corner = column(corner, line())
+        corner.setFixedWidth(TrackHeader.WIDTH)
+        lay.setContentsMargins(14, 0, 8, 0)
+        lay.addWidget(self.song_title, 1)
+        gap = column(bar(25)[0], line())        # above the scroll bar
+        gap.setFixedWidth(11)
+        top = QHBoxLayout(); top.setSpacing(0)
+        top.addWidget(corner); top.addWidget(Ruler(self.timeline), 1); top.addWidget(gap)
 
-        hint = QLabel("Drop audio files or folders here")
-        hint.setObjectName("muted")
+        lanes = QWidget(); lanes.setObjectName("lanes")
+        self.track_box = QVBoxLayout(lanes)
+        self.track_box.setContentsMargins(0, 0, 0, 0)
+        self.track_box.setSpacing(0)
+        self.track_box.addStretch(0)
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QScrollArea.NoFrame)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        area.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)       # keeps the lanes under the ruler
+        area.setFocusPolicy(Qt.NoFocus)
+        area.setWidget(lanes)
 
-        self.preset_cb = QComboBox()
+        self.empty_label = label("Drop songs or folders here", px=15, weight=QFont.Medium)
+        hint = label("WAV, FLAC, MP3, M4A, AIFF, OGG and more", soft=True, px=12)
+        self.empty = QWidget(lanes); self.empty.setObjectName("clear")
+        lay = QVBoxLayout(self.empty)
+        lay.addStretch(1); lay.addWidget(self.empty_label, 0, Qt.AlignCenter)
+        lay.addWidget(hint, 0, Qt.AlignCenter); lay.addStretch(1)
+        self.empty.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.track_box.insertWidget(0, self.empty, 1)
+
+        self.scroll = QScrollBar(Qt.Horizontal)
+        self.scroll.valueChanged.connect(lambda v: self.timeline.view(v / 1000, self.timeline.span))
+        zoom_out = button("−", lambda: self.timeline.zoom(1 / 1.6), "plain")
+        zoom_in = button("+", lambda: self.timeline.zoom(1.6, self._zoom_center()), "plain")
+        zoom_out.setAccessibleName("Zoom out"); zoom_in.setAccessibleName("Zoom in")
+        zoom_in.setToolTip("Zoom in. Or pinch, or hold %s and scroll." % ("⌘" if eng.IS_MAC else "Ctrl"))
+        low, lay = bar(22)
+        lay.setContentsMargins(8, 0, 11, 0); lay.setSpacing(0)
+        zoom_label = label("Zoom", soft=True, px=11)
+        side = QWidget(); side.setObjectName("bar"); side.setFixedWidth(TrackHeader.WIDTH - 8)
+        row = QHBoxLayout(side); row.setContentsMargins(6, 0, 4, 0); row.setSpacing(2)
+        row.addWidget(zoom_label); row.addStretch(1); row.addWidget(zoom_out); row.addWidget(zoom_in)
+        lay.addWidget(side); lay.addWidget(self.scroll, 1)
+        w = column(top, area, line(), low)
+        w.setMinimumWidth(560)
+        return w
+
+    def _build_settings(self) -> QWidget:
+        self.preset_cb = ComboBox("Mode")
         for p in eng.PRESETS.values():
-            self.preset_cb.addItem(p.label, p.key)
-            self.preset_cb.setItemData(self.preset_cb.count() - 1, p.description, Qt.ToolTipRole)
-        self.preset_desc = QLabel(); self.preset_desc.setWordWrap(True); self.preset_desc.setObjectName("muted")
-
-        self.vocal_cb = QComboBox()
+            self.preset_cb.addItem(MODES[p.key], p.key)
+        self.preset_desc = label(soft=True, px=12, wrap=True)
+        self.vocal_cb = ComboBox("Vocal model")
         for k, v in eng.VOCAL_MODELS.items():
             self.vocal_cb.addItem(v, k)
-
-        self.quality_cb = QComboBox(); self.quality_cb.addItems(list(eng.QUALITY))
-        self.quality_cb.setToolTip("How much the processing windows overlap: more overlap = fewer artefacts, "
-                                   "longer processing.\nFast ~2x faster than Standard; High ~2x slower; "
-                                   "Extreme ~4x slower.")
-        self.format_cb = QComboBox(); self.format_cb.addItems(list(eng.OUTPUT_FORMATS))
-
-        self.precision_cb = QComboBox()
-        for label, key in eng.PRECISIONS.items():
-            self.precision_cb.addItem(label, key)
+        self.vocal_cb.view().setMinimumWidth(360)
+        self.quality_cb = ComboBox("Quality"); self.quality_cb.addItems(list(eng.QUALITY))
+        self.quality_cb.setToolTip("How much the processing windows overlap. Each step up takes about "
+                                   "twice as long and leaves fewer artefacts.")
+        self.precision_cb = ComboBox("Precision")
+        for text, key in eng.PRECISIONS.items():
+            self.precision_cb.addItem(text, key)
         self.precision_cb.setToolTip(
-            "FP16 runs the models in half precision on NVIDIA and Apple GPUs: roughly half the "
-            "memory and usually faster, with a difference that is very hard to hear.\n"
-            "Recommended for NVIDIA cards with 8 GB or less and Macs with 16 GB or less. "
-            "Output files are 32-bit float either way.")
-
-        self.residual_cb = QComboBox()
-        self.residual_cb.addItem("Discard", "none")
-        self.residual_cb.addItem("Save as extra 'residual' stem", "file")
-        self.residual_cb.addItem("Add to 'other' (stems null exactly)", "other")
-        self.residual_cb.setToolTip("Leftover = original mix minus the sum of all stems")
-
-        self.out_dir_label = QLabel(); self.out_dir_label.setObjectName("muted"); self.out_dir_label.setWordWrap(True)
-        out_btn = QPushButton("Change…"); out_btn.clicked.connect(self.pick_out_dir)
-        out_row = QHBoxLayout(); out_row.addWidget(self.out_dir_label, 1); out_row.addWidget(out_btn)
-
-        form = QFormLayout()
-        form.addRow("Mode", self.preset_cb)
-        form.addRow("", self.preset_desc)
-        form.addRow("Vocal model", self.vocal_cb)
-        form.addRow("Quality", self.quality_cb)
-        form.addRow("Precision", self.precision_cb)
-        form.addRow("Format", self.format_cb)
-        form.addRow("Leftover", self.residual_cb)
-        form.addRow("Output", out_row)
-        settings_box = QGroupBox("Settings"); settings_box.setLayout(form)
-
-        self.split_vocals_chk = QCheckBox("Lead / backing vocals")
-        self.split_vocals_chk.setToolTip("Splits the vocal stem into the main vocal and harmonies / doubles / ad-libs")
-        self.dereverb_chk = QCheckBox("Dry vocal + reverb (de-reverb)")
-        self.dereverb_chk.setToolTip("Splits the (lead) vocal into a dry vocal and its reverb / echo tail")
-        self.split_drums_chk = QCheckBox("Drum kit: kick, snare, toms, hi-hat, ride, crash")
-        self.split_drums_chk.setToolTip("Splits the drum stem into kit pieces. Kick and snare are cleanest; "
-                                        "cymbals bleed into each other more")
-        self.keep_full_chk = QCheckBox("Also keep the full stems that were split")
+            "FP16 takes about half the memory and is usually faster, with a difference that is very hard "
+            "to hear.\nUse it with 8 GB of graphics memory or less, or a Mac with 16 GB or less.")
+        self.split_vocals_chk = Check("Lead / backing vocals",
+                                      "Splits the vocals into the main vocal and harmonies, doubles and ad-libs")
+        self.dereverb_chk = Check("Dry vocal / reverb",
+                                  "Splits the (lead) vocal into a dry vocal and its reverb and echo")
+        self.split_drums_chk = Check("Drum kit pieces", "Kick, snare, toms, hi-hat, ride and crash. Kick and snare "
+                                     "are cleanest, cymbals bleed into each other more.")
+        self.keep_full_chk = Check("Also keep the full stems", "Saves the vocals or drums in one piece as well")
         self.keep_full_chk.setChecked(True)
-        extra = QVBoxLayout()
-        for c in (self.split_vocals_chk, self.dereverb_chk, self.split_drums_chk, self.keep_full_chk):
-            extra.addWidget(c)
-        extra_hint = QLabel("Each extra split adds one model pass.")
-        extra_hint.setObjectName("muted")
-        extra.addWidget(extra_hint)
-        extra_box = QGroupBox("Extra splits"); extra_box.setLayout(extra)
+        self.format_cb = ComboBox("Format"); self.format_cb.addItems(list(eng.OUTPUT_FORMATS))
+        self.residual_cb = ComboBox("Leftover")
+        self.residual_cb.addItem("Discard", "none")
+        self.residual_cb.addItem("Save as a stem", "file")
+        self.residual_cb.addItem("Add to Other", "other")
+        self.residual_cb.setToolTip("What is left of the song after taking out all stems. "
+                                    "Keep it if the stems must add up to the song exactly.")
+        self.out_dir_label = Title(12, QFont.Normal)
+        self.out_dir_label.setObjectName("soft")
+        where = QHBoxLayout(); where.setSpacing(6)
+        where.addWidget(self.out_dir_label, 1); where.addWidget(button("Change…", self.pick_out_dir))
 
-        self.go_btn = QPushButton("Split stems"); self.go_btn.setObjectName("primary")
-        self.go_btn.clicked.connect(self.start)
-        self.cancel_btn = QPushButton("Cancel"); self.cancel_btn.clicked.connect(self.cancel)
-        self.cancel_btn.setEnabled(False)
-        go_row = QHBoxLayout(); go_row.addWidget(self.go_btn, 1); go_row.addWidget(self.cancel_btn)
+        def form(*rows) -> QFormLayout:
+            f = QFormLayout()
+            f.setContentsMargins(12, 10, 12, 14)
+            f.setHorizontalSpacing(10); f.setVerticalSpacing(7)
+            f.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+            f.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+            for row in rows:
+                if len(row) == 1:
+                    f.addRow(row[0])
+                else:
+                    name = label(row[0], soft=True, px=12)
+                    name.setFixedWidth(78)
+                    f.addRow(name, row[1])
+            return f
 
-        self.progress = QProgressBar(); self.progress.setRange(0, 1000)
-        self.status = QLabel("Ready"); self.status.setObjectName("muted")
-        self.device_label = QLabel(); self.device_label.setObjectName("muted"); self.device_label.setWordWrap(True)
+        content = QWidget()
+        lay = QVBoxLayout(content); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(0)
+        for title, f in (
+            ("Separation", form(("Mode", self.preset_cb), (self.preset_desc,), ("Vocal model", self.vocal_cb),
+                                ("Quality", self.quality_cb), ("Precision", self.precision_cb))),
+            ("Extra splits", form((self.split_vocals_chk,), (self.dereverb_chk,), (self.split_drums_chk,),
+                                  (self.keep_full_chk,))),
+            ("Output", form(("Format", self.format_cb), ("Leftover", self.residual_cb), ("Folder", where))),
+        ):
+            head, row = bar(25)
+            row.setContentsMargins(12, 0, 12, 0)
+            row.addWidget(label(title, px=12, weight=QFont.DemiBold))
+            lay.addWidget(head); lay.addWidget(line()); lay.addLayout(f)
+            lay.addWidget(line())
+        lay.addStretch(1)
+        area = QScrollArea()
+        area.setWidgetResizable(True); area.setFrameShape(QScrollArea.NoFrame)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff); area.setFocusPolicy(Qt.NoFocus)
+        area.setWidget(content)
 
-        left = QVBoxLayout()
-        left.addWidget(QLabel("<b>Songs</b>"))
-        left.addWidget(hint)
-        left.addWidget(self.queue, 1)
-        left.addLayout(qbtns)
-        left.addWidget(settings_box)
-        left.addWidget(extra_box)
-        left.addLayout(go_row)
-        left.addWidget(self.progress)
-        left.addWidget(self.status)
-        left.addWidget(self.device_label)
-        left_w = QWidget(); left_w.setLayout(left)
+        for cb in (self.preset_cb, self.residual_cb):
+            cb.currentIndexChanged.connect(self._options_changed)
+        for chk in self._checks().values():
+            chk.toggled.connect(self._options_changed)
 
-        # Right: stems of selected song + log
-        self.song_title = QLabel("<b>Stems</b>")
-        self.stems_box = QVBoxLayout(); self.stems_box.addStretch(1)
-        stems_w = QWidget(); stems_w.setLayout(self.stems_box)
-        scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setWidget(stems_w)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        # Progress and the main button
+        self.error_label = label(px=12, wrap=True); self.error_label.setObjectName("error")
+        self.run_title = Title(13, QFont.DemiBold)
+        self.run_percent = label(px=13, weight=QFont.DemiBold)
+        self.run_percent.setFont(font(13, QFont.DemiBold, tabular=True))
+        self.run_bar = QProgressBar(); self.run_bar.setRange(0, 1000); self.run_bar.setTextVisible(False)
+        self.run_bar.setFixedHeight(6)
+        self.status = label(soft=True, px=12, wrap=True)
+        self.cancel_btn = button("Cancel", self.cancel)
+        top = QHBoxLayout(); top.addWidget(self.run_title, 1); top.addWidget(self.run_percent)
+        low = QHBoxLayout(); low.addWidget(self.status, 1); low.addWidget(self.cancel_btn, 0, Qt.AlignBottom)
+        self.run_box = QWidget()
+        lay = QVBoxLayout(self.run_box); lay.setContentsMargins(0, 0, 0, 4); lay.setSpacing(7)
+        lay.addLayout(top); lay.addWidget(self.run_bar); lay.addLayout(low)
+        self.count_label = label(soft=True, px=12)
+        self.only_btn = button("Only this song", lambda: self.start(only_this=True))
+        self.go_btn = button("Split stems", self.start, "primary")
+        foot = QWidget()
+        lay = QVBoxLayout(foot); lay.setContentsMargins(12, 11, 12, 12); lay.setSpacing(8)
+        for x in (self.error_label, self.run_box, self.count_label, self.only_btn, self.go_btn):
+            lay.addWidget(x)
+        w = column(area, line(), foot)
+        w.setMinimumWidth(268); w.setMaximumWidth(380)
+        return w
 
-        self.open_folder_btn = QPushButton("Open output folder")
-        self.open_folder_btn.clicked.connect(self.open_song_folder)
-        self.open_folder_btn.setEnabled(False)
-        self.export_all_btn = QPushButton("Export all to…")
-        self.export_all_btn.clicked.connect(self.export_all)
-        self.export_all_btn.setEnabled(False)
-        top = QHBoxLayout(); top.addWidget(self.song_title, 1)
-        top.addWidget(self.export_all_btn); top.addWidget(self.open_folder_btn)
+    def _build_status_bar(self) -> QWidget:
+        w, lay = bar(24)
+        lay.setContentsMargins(12, 0, 12, 0)
+        self.device_label = label(soft=True, px=11)
+        self.notice = Title(11, QFont.Normal); self.notice.setObjectName("soft")
+        self.file_label = label(soft=True, px=11)
+        lay.addWidget(self.device_label); lay.addSpacing(24); lay.addWidget(self.notice, 1); lay.addWidget(self.file_label)
+        self.notice_timer = QTimer(self); self.notice_timer.setSingleShot(True)
+        self.notice_timer.timeout.connect(lambda: self.notify(""))
+        return w
 
+    def _build_log(self):
         self.log_view = QPlainTextEdit(); self.log_view.setReadOnly(True)
         self.log_view.setMaximumBlockCount(3000)
-        f = QFont("Menlo" if eng.IS_MAC else "Consolas"); f.setPointSize(PT["small"]); self.log_view.setFont(f)
+        f = QFont("Menlo" if eng.IS_MAC else "Consolas"); f.setPixelSize(12); f.setStyleHint(QFont.Monospace)
+        self.log_view.setFont(f)
+        self.log_window = QDialog(self)
+        self.log_window.setWindowTitle("Log")
+        self.log_window.resize(760, 420)
+        lay = QVBoxLayout(self.log_window)
+        lay.addWidget(self.log_view)
+        lay.addWidget(button("Copy", lambda: QApplication.clipboard().setText(self.log_view.toPlainText())),
+                      0, Qt.AlignRight)
 
-        right_split = QSplitter(Qt.Vertical)
-        stems_panel = QWidget(); sp = QVBoxLayout(stems_panel); sp.setContentsMargins(0, 0, 0, 0)
-        sp.addLayout(top); sp.addWidget(scroll, 1)
-        right_split.addWidget(stems_panel)
-        right_split.addWidget(self.log_view)
-        right_split.setSizes([480, 180])
+    def _build_actions(self):
+        def act(text, slot, key=None):
+            a = QAction(text, self)
+            if key:
+                a.setShortcut(key)
+            a.triggered.connect(lambda: slot())
+            self.addAction(a)
+            return a
 
-        split = QSplitter(Qt.Horizontal)
-        split.addWidget(left_w); split.addWidget(right_split)
-        split.setSizes([360, 740])
-        self.setCentralWidget(split)
+        self.menu_actions = [
+            act("Add songs…", self.pick_files, QKeySequence.Open),
+            act("Open output folder", self.open_out_dir),
+            None,
+            act("Show log", self.show_log, QKeySequence("Ctrl+L")),
+            act("Report a problem", lambda: QDesktopServices.openUrl(QUrl(REPO + "/issues"))),
+            act("Stem Splitter on GitHub", lambda: QDesktopServices.openUrl(QUrl(REPO))),
+        ]
+        if eng.IS_MAC:
+            bar = self.menuBar()
+            self._fill_menu(bar.addMenu("File"), self.menu_actions[:2])
+            self._fill_menu(bar.addMenu("Help"), self.menu_actions[3:])
 
-        # restore settings
+    def _fill_menu(self, menu: QMenu, actions=None) -> QMenu:
+        for a in actions or self.menu_actions:
+            menu.addAction(a) if a else menu.addSeparator()
+        return menu
+
+    def show_log(self):
+        self.log_window.show()
+        self.log_window.raise_()
+        self.log_window.activateWindow()
+
+    # -- settings -------------------------------------------------------------------
+    def _restore_settings(self):
+        s = self.settings
         self._restore_combo(self.preset_cb, "preset", data=True)
         self._restore_combo(self.vocal_cb, "vocal_model", data=True)
         self._restore_combo(self.quality_cb, "quality")
@@ -445,19 +531,16 @@ class MainWindow(QMainWindow):
             self.precision_cb.setCurrentIndex(self.precision_cb.findData("fp32"))
             self.precision_cb.setEnabled(False)
             self.precision_cb.setToolTip("FP16 needs an NVIDIA or Apple GPU")
-        elif self.settings.value("precision") is None:
+        elif s.value("precision") is None:
             self.precision_cb.setCurrentIndex(self.precision_cb.findData(eng.Engine.default_precision()))
         else:
             self._restore_combo(self.precision_cb, "precision", data=True)
         for key, chk in self._checks().items():
-            v = self.settings.value(key)
+            v = s.value(key)
             if v is not None:
                 chk.setChecked(str(v).lower() in ("true", "1"))
-        default_out = Path.home() / "Music" / "Stem Splitter"
-        self.out_dir = Path(self.settings.value("out_dir", str(default_out)))
-        self.out_dir_label.setText(str(self.out_dir))
-        self.preset_cb.currentIndexChanged.connect(self._preset_changed)
-        self._preset_changed()
+        self._set_out_dir(Path(s.value("out_dir", str(Path.home() / "Music" / "Stem Splitter"))))
+        self._options_changed()
 
     def _restore_combo(self, cb: QComboBox, key: str, data=False):
         v = self.settings.value(key)
@@ -480,17 +563,56 @@ class MainWindow(QMainWindow):
         for key, chk in self._checks().items():
             s.setValue(key, chk.isChecked())
 
-    def _checks(self) -> dict:
+    def _checks(self) -> dict[str, Check]:
         return {"split_vocals": self.split_vocals_chk, "dereverb": self.dereverb_chk,
                 "split_drums": self.split_drums_chk, "keep_full": self.keep_full_chk}
 
-    def _preset_changed(self):
+    def _options_changed(self, *_):
         p = eng.PRESETS[self.preset_cb.currentData()]
         self.preset_desc.setText(p.description)
         self.vocal_cb.setEnabled(p.key in ("max6", "vox2"))
         self.split_drums_chk.setEnabled("drums" in p.stems)
+        self.keep_full_chk.setEnabled(any(
+            o.isChecked() and o.isEnabled()
+            for o in (self.split_vocals_chk, self.dereverb_chk, self.split_drums_chk)))
+        names, full = eng.expected_stems(self._make_job(Path("song"), Path("out")))
+        self.count_label.setText(f"{len(names) - len(full)} stems" + (f" and {len(full)} full" if full else ""))
+        if self.shown and self.shown.state in ("new", "failed", "cancelled") and not self.shown.result:
+            self._show_coming(names, full)
 
-    # -- queue ----------------------------------------------------------------------
+    def _make_job(self, song: Path, folder: Path) -> eng.Job:
+        return eng.Job(
+            input_path=song,
+            output_dir=folder,
+            preset=self.preset_cb.currentData(),
+            vocal_model=self.vocal_cb.currentData(),
+            quality=self.quality_cb.currentText(),
+            output_format=self.format_cb.currentText(),
+            residual=self.residual_cb.currentData(),
+            precision=self.precision_cb.currentData(),
+            split_vocals=self.split_vocals_chk.isChecked(),
+            dereverb=self.dereverb_chk.isChecked(),
+            split_drums=self.split_drums_chk.isChecked() and self.split_drums_chk.isEnabled(),
+            keep_full=self.keep_full_chk.isChecked(),
+        )
+
+    def _set_out_dir(self, d: Path):
+        self.out_dir = d
+        home, text = str(Path.home()), str(d)
+        self.out_dir_label.setText("~" + text[len(home):] if eng.IS_MAC and text.startswith(home + "/") else text)
+        self.out_dir_label.setToolTip(text)
+
+    def pick_out_dir(self):
+        d = QFileDialog.getExistingDirectory(self, "Output folder", str(self.out_dir))
+        if d:
+            self._set_out_dir(Path(d))
+            self._save_settings()
+
+    def open_out_dir(self):
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.out_dir)))
+
+    # -- song list --------------------------------------------------------------------
     def pick_files(self):
         start = self.settings.value("last_open_dir", str(Path.home()))
         exts = " ".join("*" + e for e in sorted(AUDIO_EXT))
@@ -504,10 +626,18 @@ class MainWindow(QMainWindow):
         for p in paths:
             if p in known:
                 continue
+            known.add(p)
             self.songs.append(SongEntry(p))
-            self.queue.addItem(QListWidgetItem(self._item_text(self.songs[-1])))
+            item = QListWidgetItem()
+            item.setData(SONG, self.songs[-1])
+            item.setData(Qt.AccessibleTextRole, p.stem)
+            item.setToolTip(str(p))
+            self.queue.addItem(item)
+            self.overviews.request(p)
         if self.queue.currentRow() < 0 and self.songs:
             self.queue.setCurrentRow(0)
+        self.queue.setFocus()
+        self._refresh_buttons()
 
     def remove_selected(self):
         r = self.queue.currentRow()
@@ -521,12 +651,16 @@ class MainWindow(QMainWindow):
         self.running_indices = [i - (i > r) for i in self.running_indices]
         self.show_song(self.queue.currentRow())
 
-    @staticmethod
-    def _item_text(s: SongEntry) -> str:
-        return f"{s.path.name}\n   {s.status}"
+    def _song_menu(self, pos):
+        if not self.queue.itemAt(pos):
+            return
+        menu = QMenu(self)
+        a = menu.addAction("Remove from the list", self.remove_selected)
+        a.setEnabled(self.queue.currentRow() not in self.running_indices)
+        menu.exec(self.queue.mapToGlobal(pos))
 
     def _refresh_item(self, i: int):
-        self.queue.item(i).setText(self._item_text(self.songs[i]))
+        self.queue.update(self.queue.model().index(i, 0))
 
     def _assign_folder(self, song: SongEntry):
         """Give every song its own folder, also when two songs share a name (a.wav and a.mp3)."""
@@ -538,57 +672,46 @@ class MainWindow(QMainWindow):
             name, n = f"{song.path.stem} ({n})", n + 1
         song.out_name = name
 
-    def pick_out_dir(self):
-        d = QFileDialog.getExistingDirectory(self, "Output folder", str(self.out_dir))
-        if d:
-            self.out_dir = Path(d)
-            self.out_dir_label.setText(d)
-            self._save_settings()
-
     # -- processing -----------------------------------------------------------------
-    def start(self):
-        todo = [i for i, s in enumerate(self.songs) if s.result is None]
-        if not todo:
-            sel = self.queue.currentRow()
-            if sel < 0:
-                QMessageBox.information(self, "Stem Splitter", "Add one or more songs first.")
-                return
-            todo = [sel]   # re-run the selected song with new settings
+    def _to_split(self) -> list[int]:
+        return [i for i, s in enumerate(self.songs) if s.state in ("new", "failed", "cancelled")]
+
+    def start(self, only_this: bool = False):
+        sel = self.queue.currentRow()
+        if sel < 0:
+            return
+        todo = [sel] if only_this or self.songs[sel].state == "done" else self._to_split()
+        todo = [i for i in todo if i not in self.running_indices]
         self._save_settings()
-        jobs = []
         for i in todo:
             s = self.songs[i]
             self._assign_folder(s)
-            jobs.append(eng.Job(
-                input_path=s.path,
-                output_dir=self.out_dir / s.out_name,
-                preset=self.preset_cb.currentData(),
-                vocal_model=self.vocal_cb.currentData(),
-                quality=self.quality_cb.currentText(),
-                output_format=self.format_cb.currentText(),
-                residual=self.residual_cb.currentData(),
-                precision=self.precision_cb.currentData(),
-                split_vocals=self.split_vocals_chk.isChecked(),
-                dereverb=self.dereverb_chk.isChecked(),
-                split_drums=self.split_drums_chk.isChecked() and self.split_drums_chk.isEnabled(),
-                keep_full=self.keep_full_chk.isChecked(),
-            ))
-            s.status = "Waiting…"; self._refresh_item(i)
-        self.running_indices = todo
-        self._keep_awake(True)
+            s.job = self._make_job(s.path, self.out_dir / s.out_name)
+            s.set("waiting", "Waiting")
+            s.progress = 0.0
+        if self.worker:         # goes on after the songs that are being split now
+            self.running_indices += todo
+            self.worker.jobs += [self.songs[i].job for i in todo]
+        else:
+            self._launch(todo)
+        self.show_song(sel)
+        self.queue.viewport().update()
 
+    def _launch(self, todo: list[int]):
+        self.running_indices = todo
+        self._cancelled = False
+        self._keep_awake(True)
         self.thread = QThread(self)
-        self.worker = Worker(self.engine, jobs)
+        self.worker = Worker(self.engine, [self.songs[i].job for i in todo])
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
         self.worker.progress.connect(self._on_progress)
         self.worker.job_done.connect(self._on_done)
         self.worker.job_failed.connect(self._on_failed)
-        self.worker.log.connect(self.log_view.appendPlainText)
+        self.worker.log.connect(self._on_log)
         self.worker.all_done.connect(self._on_all_done)
-        self.worker.all_done.connect(self.thread.quit)
-        self.go_btn.setEnabled(False); self.cancel_btn.setEnabled(True)
         self.thread.start()
+        self.clock.start()
 
     def _keep_awake(self, on: bool):
         """Stop a Mac from going to sleep in the middle of a split."""
@@ -601,126 +724,359 @@ class MainWindow(QMainWindow):
 
     def cancel(self):
         if self.worker:
+            self._cancelled = True
             self.worker.stop()
-            self.status.setText("Cancelling…")
+            self.cancel_btn.setEnabled(False)
+            self.cancel_btn.setText("Cancelling…")
 
     def _on_progress(self, j: int, frac: float, msg: str):
         i = self.running_indices[j]
-        n = len(self.running_indices)
-        self.progress.setValue(int(1000 * (j + frac) / n))
-        self.status.setText(f"[{j+1}/{n}] {self.songs[i].path.name}: {msg}")
-        self.songs[i].status = msg; self._refresh_item(i)
+        s = self.songs[i]
+        if s.state != "running":
+            s.started = time.monotonic()
+        s.set("running", msg)
+        s.progress = frac
+        self.current = s
+        self._loading_model &= not msg.endswith("%")
+        self._refresh_item(i)
+        self._show_progress()
+
+    def _on_log(self, text: str):
+        self.log_view.appendPlainText(text)
+        if text.startswith("Loading model"):
+            self._loading_model = True
+            self._show_progress()
+
+    def _show_progress(self):
+        s = self.current
+        self.run_box.setVisible(s is not None)
+        if not s:
+            return
+        self.run_title.setText(s.path.stem)
+        self.run_percent.setText(f"{s.progress:.0%}")
+        self.run_bar.setValue(int(s.progress * 1000))
+        m = re.fullmatch(r"Pass (\d+)/(\d+) - (.*?)(?: - \d+%)?", s.status)
+        text = f"Pass {m[1]} of {m[2]}: {m[3]}" if m else s.status
+        text += ("\nLoading the model. The first time, it has to download (0.2 to 0.9 GB)." if self._loading_model
+                 else f"\n{clock(time.monotonic() - s.started)} elapsed")
+        self.status.setText(text)
+        if s is self.shown and self.tracks:
+            self.tracks[0].lane.set_state(progress=s.progress)
 
     def _on_done(self, j: int, res: eng.Result):
         i = self.running_indices[j]
         s = self.songs[i]
+        self.overviews.forget(res.stems.values())
         s.result = res
-        n = len(res.stems) - len(res.full_stems)
-        s.status = f"✓ {n} stems · leftover {res.residual_db:.0f} dB"
+        s.set("done", "")
         self._refresh_item(i)
-        if self.queue.currentRow() == i:
-            self.show_song(i)
+        self.log_view.appendPlainText(f"{s.path.name}: leftover {res.residual_db:.0f} dB relative to the song")
+        self._finished(i)
 
     def _on_failed(self, j: int, err: str):
         i = self.running_indices[j]
-        self.songs[i].status = f"✗ {err}"
+        s = self.songs[i]
+        if err == "Cancelled":
+            self._not_split(s)
+        else:
+            s.set("failed", err)
+            self.log_view.appendPlainText(f"ERROR ({s.path.name}): {err}")
         self._refresh_item(i)
-        if err != "Cancelled":
-            self.log_view.appendPlainText(f"ERROR ({self.songs[i].path.name}): {err}")
+        self._finished(i)
+
+    def _finished(self, i: int):
+        self.current = None
+        self._show_progress()
+        if self.songs[i] is self.shown:
+            self.show_song(i)
+
+    @staticmethod
+    def _not_split(s: SongEntry):
+        """After a cancelled run: stems of an earlier split are still there."""
+        s.set("done", "") if s.result else s.set("cancelled", "Cancelled")
 
     def _on_all_done(self):
-        self.go_btn.setEnabled(True); self.cancel_btn.setEnabled(False)
+        if self.thread:
+            self.thread.quit()
+            self.thread.wait()
+        self.thread = self.worker = self.current = None
         self._keep_awake(False)
-        failed = sum(self.songs[i].status.startswith("✗ ") and self.songs[i].status != "✗ Cancelled"
-                     for i in self.running_indices)
-        cancelled = any(self.songs[i].status == "✗ Cancelled" for i in self.running_indices)
-        self.status.setText("Cancelled" if cancelled else
-                            f"Finished - {failed} failed, see the log" if failed else "Finished")
-        for i in self.running_indices:
-            if self.songs[i].result is None and not self.songs[i].status.startswith("✗"):
-                self.songs[i].status = "Queued"; self._refresh_item(i)
+        self.clock.stop()
+        left = [i for i in self.running_indices if self.songs[i].state in ("waiting", "running")]
         self.running_indices = []
+        self.cancel_btn.setEnabled(True)
+        if left and not self._cancelled:    # added just as the last song finished
+            self._launch(left)
+            return
+        for i in left:
+            self._not_split(self.songs[i])
+        self.queue.viewport().update()
+        self._show_progress()
+        if self.shown and any(self.songs[i] is self.shown for i in left):
+            self.show_song(self.queue.currentRow())
+        self._refresh_buttons()
 
-    # -- results --------------------------------------------------------------------
-    def _clear_stems(self):
-        if self.player:
-            self.player.stop()
-        self.playing_row = None
-        while self.stems_box.count() > 1:
-            w = self.stems_box.takeAt(0).widget()
-            if w:
-                w.deleteLater()
-
+    # -- selected song ----------------------------------------------------------------
     def show_song(self, i: int):
-        self._clear_stems()
-        if i < 0 or i >= len(self.songs):
-            self.song_title.setText("<b>Stems</b>")
+        s = self.songs[i] if 0 <= i < len(self.songs) else None
+        self.shown = s
+        self._clear_tracks()
+        self.timeline.reset()
+        self.time.show_time(0.0, 0.0)
+        self.empty.setVisible(s is None)
+        self.song_title.setText(s.path.stem if s else "")
+        self.file_label.setText("")
+        if s:
+            self._add_track(Track(self.timeline, "original", s.path))
+            if s.result and s.state not in ("waiting", "running"):
+                self._show_stems(s.result)
+            elif s.state in ("waiting", "running"):
+                self._show_coming(*eng.expected_stems(s.job))
+                self.tracks[0].lane.set_state(progress=s.progress)
+            else:
+                self._show_coming(*eng.expected_stems(self._make_job(s.path, self.out_dir)))
+            self._apply_mix()
+            self.overviews.request(s.path)
+        self._show_progress()
+        self._refresh_buttons()
+
+    def _refresh_buttons(self):
+        s = self.shown
+        busy = self.queue.currentRow() in self.running_indices
+        mixing = bool(s and s.result) and not busy
+        self.export_all_btn.setEnabled(mixing); self.open_folder_btn.setEnabled(mixing)
+        self.remove_btn.setEnabled(bool(s) and not busy)
+        for b in (self.play_btn, self.start_btn, self.loop_btn):
+            b.setEnabled(bool(s))
+        self.songs_label.setText(f"Songs ({len(self.songs)})" if self.songs else "Songs")
+        n = len(self._to_split())
+        batch = bool(s) and not busy and s.state != "done" and n > 1
+        self.only_btn.setVisible(batch)
+        self.go_btn.setEnabled(bool(s) and not busy)
+        self.go_btn.setText(("Add %s to the queue" % (f"{n} songs" if batch else "song")) if self.worker and not busy
+                            else f"Split all {n} songs" if batch
+                            else "Split again" if s and s.state == "done" else "Split stems")
+        waiting = len(self.running_indices)
+        if not self._cancelled or not self.worker:
+            self.cancel_btn.setText(f"Cancel all {waiting}" if waiting > 1 else "Cancel")
+        failed = bool(s) and s.state == "failed"
+        self.error_label.setVisible(failed)
+        if failed:
+            self.error_label.setText(f"This song couldn't be split. {s.status}\nThe log in the ••• menu has the details.")
+
+    def _on_overview(self, path: Path, o):
+        for i, s in enumerate(self.songs):
+            if s.path == path and isinstance(o, Overview):
+                s.info = f"{clock(o.seconds)}   {o.rate / 1000:g} kHz"
+                self._refresh_item(i)
+        if not self.shown:
             return
-        s = self.songs[i]
-        self.song_title.setText(f"<b>{s.path.name}</b>")
-        has = s.result is not None
-        self.open_folder_btn.setEnabled(has)
-        self.export_all_btn.setEnabled(has)
-        if not has:
-            lbl = QLabel("Not split yet. Press <b>Split stems</b>.")
-            lbl.setObjectName("muted")
-            self.stems_box.insertWidget(0, lbl)
+        for t in self.tracks:
+            if t.path == path:
+                t.show_overview(o)
+        if path == self.shown.path and isinstance(o, Overview):
+            sound = {1: "mono", 2: "stereo"}.get(o.channels, f"{o.channels} channels")
+            self.file_label.setText(f"{path.suffix[1:].upper()}, {o.rate / 1000:g} kHz, {sound}")
+            self.timeline.set_length(o.seconds)
+            self.time.show_time(self.timeline.pos, o.seconds)
+        # One scale for all stems, so their heights compare.
+        song, stems = self.tracks[:1], self.tracks[1:]
+        for group in (song, stems):
+            loudest = max((t.lane.overview.peak for t in group if t.lane.overview), default=0.0)
+            for t in group:
+                t.lane.set_state(scale=max(loudest, 0.05))
+
+    # -- tracks -----------------------------------------------------------------------
+    def _clear_tracks(self, keep: int = 0):
+        if self.tracks and not keep:
+            self.player.load({})
+            self._loaded = {}
+        for t in self.tracks[keep:]:
+            self.track_box.removeWidget(t)
+            t.hide()
+            t.deleteLater()
+        del self.tracks[keep:]
+
+    def _add_track(self, t: Track):
+        t.changed.connect(self._apply_mix)
+        t.save_requested.connect(self.save_stem)
+        self.tracks.append(t)
+        self.track_box.insertWidget(len(self.tracks), t, 1)     # after the hint for an empty window
+
+    @staticmethod
+    def _is_part(name: str, full: set[str]) -> bool:
+        return ("vocals" in full and "vocals" in name and name != "vocals"
+                or "lead vocals" in full and name.startswith("lead vocals ")
+                or "drums" in full and name in eng.DRUM_PIECES.values())
+
+    def _show_coming(self, names: list[str], full: set[str]):
+        """Empty tracks for the stems a split will give. The song itself can be played already."""
+        self._clear_tracks(keep=1)
+        for name in names:
+            self._add_track(Track(self.timeline, name, full=name in full, child=self._is_part(name, full)))
+        self._load_player()
+
+    def _show_stems(self, result: eng.Result):
+        for name, path in result.stems.items():
+            self._add_track(Track(self.timeline, name, path, name in result.full_stems,
+                                  self._is_part(name, result.full_stems)))
+        self.tracks[0].mute.setChecked(True)        # solo it to compare with the stems
+        self._load_player()
+        for t in self.tracks[1:]:
+            self.overviews.request(t.path)
+
+    def _load_player(self):
+        paths = {t.name: t.path for t in self.tracks if t.path}
+        if self._loaded == paths:
             return
-        for k, (name, path) in enumerate(s.result.stems.items()):
-            row = StemRow(name, path, full=name in s.result.full_stems)
-            row.play_requested.connect(self.toggle_play)
-            self.stems_box.insertWidget(k, row)
+        self._loaded = paths
+        try:        # the song may be in a format only ffmpeg reads, or gone
+            sf.info(str(self.tracks[0].path))
+        except Exception:
+            paths = {k: v for k, v in paths.items() if k != "original"}
+        self.player.load(paths)
 
-    def _ensure_player(self):
-        if self.player is None:
-            self.player = QMediaPlayer(self)
-            self.audio_out = QAudioOutput(self)
-            self.player.setAudioOutput(self.audio_out)
-            self.player.playbackStateChanged.connect(self._on_playback_state)
+    def _apply_mix(self):
+        self.master_db.setText(show_db(self.master.db()))
+        soloed = any(t.solo.isChecked() for t in self.tracks)
+        gains = {}
+        for t in self.tracks:
+            if t.path:
+                on = t.solo.isChecked() if soloed else not t.mute.isChecked()
+                t.set_audible(on)
+                gains[t.name] = t.fader.gain() if on else 0.0
+        self.player.set_gains(gains, self.master.gain())
 
-    def toggle_play(self, row: StemRow):
-        self._ensure_player()
-        if self.playing_row is row and self.player.playbackState() == QMediaPlayer.PlayingState:
-            self.player.stop()
+    # -- playback ---------------------------------------------------------------------
+    def _on_position(self, seconds: float):
+        if self.shown:
+            self.timeline.set_pos(seconds)
+            self.time.show_time(seconds, self.timeline.length)
+
+    def _on_levels(self, levels: dict):
+        for t in self.tracks:
+            if t.path:
+                t.meter.feed(levels.get(t.name))
+        self.master_meter.feed(levels.get(MASTER))
+
+    def _on_playing(self, on: bool):
+        self.play_btn.face = "pause" if on else "play"
+        self.play_btn.update()
+        if not on:
+            for m in [t.meter for t in self.tracks] + [self.master_meter]:
+                m.silence()
+
+    def _toggle_loop(self):
+        tl = self.timeline
+        loop = tl.loop or ((0.0, tl.length) if tl.length else None)
+        tl.set_loop(loop, not tl.loop_on)
+
+    def _on_loop(self):
+        tl = self.timeline
+        self.loop_btn.setChecked(tl.loop_on)
+        self.player.set_loop(tl.loop if tl.loop_on else None)
+
+    def _zoom_center(self) -> float | None:
+        tl = self.timeline
+        return tl.pos if tl.start <= tl.pos <= tl.start + tl.span else None
+
+    def _sync_scroll(self):
+        tl = self.timeline
+        self.scroll.blockSignals(True)
+        self.scroll.setRange(0, int((tl.length - tl.span) * 1000))
+        self.scroll.setPageStep(max(1, int(tl.span * 1000)))
+        self.scroll.setSingleStep(max(1, int(tl.span * 50)))
+        self.scroll.setValue(int(tl.start * 1000))
+        self.scroll.blockSignals(False)
+        self.scroll.setEnabled(tl.span < tl.length)
+
+    def notify(self, text: str):
+        """Shows a message in the status bar for a while."""
+        self.notice.setText(text)
+        if text:
+            self.notice_timer.start(8000)
+
+    def save_stem(self, t: Track):
+        start = str(Path(self.settings.value("last_save_dir", str(Path.home()))) / t.path.name)
+        filters = "Same as source (*%s);;WAV 32-bit float (*.wav);;WAV 24-bit (*.wav);;FLAC 24-bit (*.flac)" % t.path.suffix
+        dest, chosen = QFileDialog.getSaveFileName(self, f"Save {t.name}", start, filters)
+        if not dest:
             return
-        if self.playing_row:
-            self.playing_row.set_playing(False)
-        self.playing_row = row
-        self.player.setSource(QUrl.fromLocalFile(str(row.path)))
-        self.player.play()
-        row.set_playing(True)
-
-    def _on_playback_state(self, state):
-        if state != QMediaPlayer.PlayingState and self.playing_row:
-            self.playing_row.set_playing(False)
-
-    def _current_result(self):
-        i = self.queue.currentRow()
-        return self.songs[i] if 0 <= i < len(self.songs) and self.songs[i].result else None
+        dest = Path(dest)
+        self.settings.setValue("last_save_dir", str(dest.parent))
+        try:
+            if chosen.startswith("Same"):
+                shutil.copy2(t.path, dest)
+            else:
+                data, sr = sf.read(str(t.path), dtype="float32", always_2d=True)
+                eng.write_audio(dest, data.T, sr, chosen.split(" (")[0])
+            self.notify(f"Saved {dest.name}")
+        except Exception as e:
+            QMessageBox.critical(self, "The stem wasn't saved", str(e))
 
     def open_song_folder(self):
-        s = self._current_result()
-        if s:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(next(iter(s.result.stems.values())).parent)))
+        if self.shown and self.shown.result:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(next(iter(self.shown.result.stems.values())).parent)))
 
     def export_all(self):
-        s = self._current_result()
-        if not s:
+        s = self.shown
+        if not s or not s.result:
             return
         d = QFileDialog.getExistingDirectory(self, "Copy all stems to", str(self.out_dir))
         if not d:
             return
-        for p in s.result.stems.values():
-            shutil.copy2(p, Path(d) / p.name)
-        self.status.setText(f"Copied {len(s.result.stems)} stems to {d}")
+        try:
+            for p in s.result.stems.values():
+                shutil.copy2(p, Path(d) / p.name)
+        except (OSError, shutil.SameFileError) as e:
+            QMessageBox.critical(self, "The stems weren't exported", str(e))
+            return
+        self.notify(f"Copied {len(s.result.stems)} stems to {d}")
+
+    # -- window -----------------------------------------------------------------------
+    def keyPressEvent(self, e):
+        tl, key = self.timeline, e.key()
+        if not self.shown:
+            super().keyPressEvent(e)
+        elif key == Qt.Key_Space:
+            self.player.toggle()
+        elif key in (Qt.Key_Left, Qt.Key_Right):
+            self.player.seek(min(max(tl.pos + (5 if key == Qt.Key_Right else -5), 0.0), tl.length))
+        elif key == Qt.Key_Home:
+            self.player.seek(0.0)
+        elif key == Qt.Key_L:
+            self._toggle_loop()
+        else:
+            super().keyPressEvent(e)
+
+    def _dragging(self, on: bool):
+        self.empty_label.setText("Let go to add them" if on else "Drop songs or folders here")
+        if on or self.notice.text().startswith("Let go"):
+            self.notify("Let go to add the songs" if on else "")
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls() and e.source() is None:      # not one of our own stems
+            e.acceptProposedAction()
+            self._dragging(True)
+
+    def dragLeaveEvent(self, e):
+        self._dragging(False)
+
+    def dropEvent(self, e):
+        self._dragging(False)
+        self.add_files(audio_paths(e.mimeData()))
+        e.acceptProposedAction()
 
     def closeEvent(self, e):
         if self.worker:
+            self._cancelled = True
             self.worker.stop()
         if self.thread and self.thread.isRunning():
             self.thread.quit()
             self.thread.wait(30000)     # the model stops at its next chunk
         self._keep_awake(False)
+        self.player.close()
+        self.overviews.close()
         self._save_settings()
         super().closeEvent(e)
 
@@ -754,7 +1110,9 @@ def main():
     app = QApplication(sys.argv)
     app.setOrganizationName("StemSplitter")
     app.setApplicationName("Stem Splitter")
-    app.setStyleSheet(STYLE)
+    if not getattr(sys, "frozen", False):       # the packaged app has its own icon
+        app.setWindowIcon(QIcon(str(theme.ASSETS / "icon.png")))
+    theme.apply(app)
     w = MainWindow()
     w.show()
     sys.exit(app.exec())
