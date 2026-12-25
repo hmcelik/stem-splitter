@@ -1,4 +1,4 @@
-"""Plays all stems of a song in sync, with a level per stem.
+"""Plays all stems of a song in sync, with a level per stem, meters and a loop.
 
 `Player` lives in the GUI thread. The audio is read, mixed and handed to the sound card by a
 `_Feeder` in a thread of its own, so a busy interface doesn't make the sound stutter.
@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections import deque
 from pathlib import Path
 
 import numpy as np
@@ -16,6 +17,7 @@ from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QMediaDevices
 
 BUFFER_SECONDS = 0.2
+MASTER = "*"        # the sum of all stems, in the levels
 
 
 class StemMixer:
@@ -34,11 +36,13 @@ class StemMixer:
         self.pos = 0
         self._gains: dict[str, float] = {}      # what the last block ended with
 
-    def read(self, n: int, gains: dict[str, float]) -> np.ndarray:
-        """The next n frames (fewer at the end of the song) as stereo float32. Level changes
-        are spread over the block, so they don't click."""
+    def read(self, n: int, gains: dict[str, float]) -> tuple[np.ndarray, dict[str, tuple[float, float]]]:
+        """The next n frames (fewer at the end of the song) as stereo float32, and the peak of
+        every audible stem in them (left, right). Level changes are spread over the block, so
+        they don't click."""
         n = max(0, min(n, self.frames - self.pos))
         out = np.zeros((n, 2), np.float32)
+        levels = {}
         for name, f in self.files.items():
             new = gains.get(name, 1.0)
             old = self._gains.get(name, new)
@@ -48,10 +52,13 @@ class StemMixer:
             if f.tell() != self.pos:
                 f.seek(self.pos)
             x = f.read(n, dtype="float32", always_2d=True)[:, :2]      # mono is spread to both sides
-            level = new if old == new else np.linspace(old, new, n, dtype=np.float32)[:len(x), None]
-            out[:len(x)] += x * level
+            if len(x):
+                x = x * (new if old == new else np.linspace(old, new, n, dtype=np.float32)[:len(x), None])
+                out[:len(x)] += x
+                peak = np.abs(x).max(axis=0)
+                levels[name] = float(peak[0]), float(peak[-1])
         self.pos += n
-        return out
+        return out, levels
 
     def seek(self, frame: int):
         self.pos = max(0, min(frame, self.frames))
@@ -64,11 +71,14 @@ class StemMixer:
 
 class _Feeder(QObject):
     position = Signal(float)
+    levels = Signal(object)
     playing = Signal(bool)
     failed = Signal(str)
 
     def __init__(self):
         super().__init__()
+        self.master = 1.0
+        self.loop: tuple[float, float] | None = None    # seconds
         self.lock = threading.Lock()
         self.gains: dict[str, float] = {}
         self.mixer: StemMixer | None = None
@@ -158,6 +168,8 @@ class _Feeder(QObject):
         self.resampler = None if rate == self.mixer.rate else soxr.ResampleStream(
             self.mixer.rate, rate, 2, dtype="float32")
         self.pending = b""
+        self.sent = 0               # frames handed over, at the sound card's rate
+        self.blocks = deque()       # what they were: (first of those frames, frame in the song, levels)
         self.finished = False
         self.silent_at = None       # when the last of the song will have been heard
         if self.timer is None:
@@ -181,12 +193,19 @@ class _Feeder(QObject):
         return max(0, waiting) / (self.fmt.bytesPerFrame() * self.fmt.sampleRate())
 
     def _audible(self) -> int:
-        return max(0, int(self.mixer.pos - self._queued() * self.mixer.rate))
+        """The frame of the song that is heard now. Drops the blocks before it."""
+        heard = self.sent - self._queued() * self.fmt.sampleRate()
+        while len(self.blocks) > 1 and self.blocks[1][0] <= heard:
+            self.blocks.popleft()
+        if not self.blocks:
+            return self.mixer.pos
+        first, frame, _ = self.blocks[0]
+        return frame + max(0, int((heard - first) * self.mixer.rate / self.fmt.sampleRate()))
 
     def _tick(self):
         if not self.sink:
             return
-        for _ in range(4):      # the resampler gives a little less than was asked for, so top up
+        for _ in range(40):
             if not self._feed():
                 break
         if self._sink_error() not in ("", "UnderrunError"):
@@ -205,6 +224,8 @@ class _Feeder(QObject):
             self.playing.emit(False)
         else:
             self.position.emit(self._audible() / self.mixer.rate)
+            if self.blocks:
+                self.levels.emit(self.blocks[0][2])
 
     def _feed(self) -> bool:
         """Hands the sound card what it has room for. False when it is full or the song is over."""
@@ -213,12 +234,29 @@ class _Feeder(QObject):
             return False
         if not self.pending and not self.finished:
             with self.lock:
-                gains = dict(self.gains)
-            x = self.mixer.read(int(room * self.mixer.rate / self.fmt.sampleRate()) or 1, gains)
-            self.finished = self.mixer.pos >= self.mixer.frames
+                gains, master, loop = dict(self.gains), self.master, self.loop
+            # Short blocks, so the meters move smoothly.
+            n = int(min(room / self.fmt.sampleRate(), 0.025) * self.mixer.rate) or 1
+            if loop:
+                a, b = (int(t * self.mixer.rate) for t in loop)
+                b = min(b, self.mixer.frames)
+                if self.mixer.pos == b:
+                    self.mixer.seek(a)
+                if self.mixer.pos < b:
+                    n = min(n, b - self.mixer.pos)
+            start = self.mixer.pos
+            x, levels = self.mixer.read(n, gains)
+            if master != 1.0:
+                x *= master
+            if len(x):
+                peak = np.abs(x).max(axis=0)
+                levels[MASTER] = float(peak[0]), float(peak[1])
+            self.finished = self.mixer.pos >= self.mixer.frames and not (loop and b >= self.mixer.frames)
+            self.blocks.append((self.sent, start, levels))
             if self.resampler:
                 x = self.resampler.resample_chunk(x, last=self.finished)
             self.pending = self._encode(x)
+            self.sent += len(x)
         if self.pending:
             sent = self.out.write(self.pending)
             if sent <= 0:
@@ -245,6 +283,7 @@ class _Feeder(QObject):
 
 class Player(QObject):
     position = Signal(float)        # seconds
+    levels = Signal(object)         # stem name (or MASTER) -> peak left, right
     playing = Signal(bool)
     failed = Signal(str)
     _load, _play, _pause, _seek, _shutdown = Signal(object), Signal(), Signal(), Signal(float), Signal()
@@ -263,6 +302,7 @@ class Player(QObject):
         self._pause.connect(f.pause)
         self._seek.connect(f.seek)
         f.position.connect(self.position)
+        f.levels.connect(self.levels)
         f.failed.connect(self.failed)
         f.playing.connect(self._on_playing)
         self._thread.start(QThread.HighPriority)
@@ -274,9 +314,13 @@ class Player(QObject):
     def load(self, paths: dict[str, Path]):
         self._load.emit(paths)
 
-    def set_gains(self, gains: dict[str, float]):
+    def set_gains(self, gains: dict[str, float], master: float = 1.0):
         with self._feeder.lock:
-            self._feeder.gains = dict(gains)
+            self._feeder.gains, self._feeder.master = dict(gains), master
+
+    def set_loop(self, loop: tuple[float, float] | None):
+        with self._feeder.lock:
+            self._feeder.loop = loop
 
     def toggle(self):
         (self._pause if self.is_playing else self._play).emit()

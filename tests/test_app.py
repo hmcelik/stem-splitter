@@ -170,22 +170,25 @@ def test_split_in_the_window_shows_tracks(monkeypatch, window, song, tmp_path):
     fake = FakeSeparator()
     monkeypatch.setattr(window.engine, "_get_separator", lambda *a: fake)
     window._set_out_dir(tmp_path / "stems")
-    window.modes["sw6"].setChecked(True)
+    window.preset_cb.setCurrentIndex(window.preset_cb.findData("sw6"))
     window.add_files([song])
     window.start()
     window.add_files([other])                # added while the first one is being split
     window.start()
     wait_for(lambda: all(s.state == "done" for s in window.songs) and not window.running_indices)
-    assert window.views.currentWidget() is window.mixer_view
-    wait_for(lambda: all(t.wave.peaks is not None for t in window.tracks))
-    assert [t.name for t in window.tracks] == list(eng.PRESETS["sw6"].stems)
-    assert window.length == pytest.approx(SECONDS)
+    wait_for(lambda: all(t.lane.overview is not None for t in window.tracks))
+    assert [t.name for t in window.tracks] == ["original", *eng.PRESETS["sw6"].stems]
+    assert window.timeline.length == pytest.approx(SECONDS)
 
-    window.tracks[0].solo.click()
-    assert [n for n, g in window.player._feeder.gains.items() if g] == ["vocals"]
-    window.tracks[0].solo.click()
-    window.tracks[1].mute.click()
-    assert [n for n, g in window.player._feeder.gains.items() if not g] == ["drums"]
+    def heard():
+        return [n for n, g in window.player._feeder.gains.items() if g]
+    stems = list(eng.PRESETS["sw6"].stems)
+    assert heard() == stems                  # not the original as well
+    window.tracks[1].solo.click()
+    assert heard() == ["vocals"]
+    window.tracks[1].solo.click()
+    window.tracks[2].mute.click()
+    assert heard() == ["vocals", *stems[2:]]
 
 
 def test_cancelling_a_second_split_keeps_the_first_stems(monkeypatch, window, song, tmp_path):
@@ -197,11 +200,10 @@ def test_cancelling_a_second_split_keeps_the_first_stems(monkeypatch, window, so
     wait_for(lambda: window.songs[0].state == "done" and not window.running_indices)
     first = window.songs[0].result
     fake.started = window.engine.cancel
-    window._split_again()
     window.start()
     wait_for(lambda: not window.running_indices)
     assert window.songs[0].result is first and window.songs[0].state == "done"
-    assert window.views.currentWidget() is window.mixer_view
+    assert all(t.path for t in window.tracks)
 
 
 def test_stem_mixer_sums_with_levels_and_stays_in_sync(tmp_path):
@@ -213,13 +215,26 @@ def test_stem_mixer_sums_with_levels_and_stays_in_sync(tmp_path):
         paths[n] = tmp_path / f"{n}.wav"
         sf.write(str(paths[n]), x, 48000, subtype="FLOAT")
     m = StemMixer(paths)
-    assert np.allclose(m.read(1000, {}), (stems["a"] + stems["b"])[:1000])
+    assert np.allclose(m.read(1000, {})[0], (stems["a"] + stems["b"])[:1000])
     for _ in range(2):                       # the first block fades b out, the second is without it
-        block = m.read(1000, {"b": 0.0})
-    assert np.allclose(block, stems["a"][2000:3000])
+        block, levels = m.read(1000, {"b": 0.0})
+    assert np.allclose(block, stems["a"][2000:3000]) and list(levels) == ["a"]
+    assert levels["a"] == pytest.approx(tuple(np.abs(block).max(axis=0)))
     m.read(1000, {"b": 1.0})
-    assert np.allclose(m.read(9999, {}), (stems["a"] + stems["b"])[4000:])
+    assert np.allclose(m.read(9999, {})[0], (stems["a"] + stems["b"])[4000:])
     m.close()
+
+
+def test_overview_measures_every_part_of_a_file(tmp_path):
+    from stemsplitter.widgets import Overview
+    x = np.zeros((100_000, 2), np.float32)
+    x[50_000] = (0.5, -0.8)
+    sf.write(str(tmp_path / "x.wav"), x, 48000, subtype="FLOAT")
+    o = Overview(tmp_path / "x.wav")
+    at = int(50_000 / 48000 * o.per_second)
+    assert (o.high[at], o.low[at], o.peak) == pytest.approx((0.5, -0.8, 0.8))
+    assert np.count_nonzero(o.rms) == 1
+    assert o.rms_db == pytest.approx(eng.db(np.sqrt(np.mean(x**2))), abs=0.01)
 
 
 def test_app_data_dir_on_a_mac(monkeypatch, tmp_path):

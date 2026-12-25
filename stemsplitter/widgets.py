@@ -1,25 +1,28 @@
-"""The custom-drawn parts of the window: waveforms, stem labels, tracks, options, song list."""
+"""The custom-drawn parts of the window: song list, timeline, tracks, faders and meters."""
 from __future__ import annotations
 
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import numpy as np
 import soundfile as sf
-from PySide6.QtCore import (
-    QEasingCurve, QMimeData, QObject, QPoint, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, QUrl,
-    QVariantAnimation, Signal,
+from PySide6.QtCore import QMimeData, QObject, QPoint, QPointF, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, QUrl, Signal
+from PySide6.QtGui import (
+    QColor, QDesktopServices, QDrag, QFont, QFontMetrics, QImage, QPainter, QPen, QPolygonF,
 )
-from PySide6.QtGui import QColor, QDesktopServices, QDrag, QFont, QFontMetrics, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
-    QAbstractButton, QApplication, QComboBox, QHBoxLayout, QLabel, QLayout, QListWidget, QMenu,
-    QPushButton, QSizePolicy, QSlider, QStyle, QStyledItemDelegate, QStyleOptionComboBox, QStylePainter,
-    QVBoxLayout, QWidget,
+    QAbstractButton, QApplication, QCheckBox, QComboBox, QHBoxLayout, QLabel, QListWidget, QMenu,
+    QSizePolicy, QSlider, QStyle, QStyledItemDelegate, QStyleOptionComboBox,
+    QStylePainter, QVBoxLayout, QWidget,
 )
 
 from . import engine as eng
-from .theme import DESK, INK, LINE, PAPER, RAIL, RAISED, SOFT, WARNING, font, mix, stem_color
+from .theme import (
+    ACCENT, BAR, CONTROL, EDGE, FAINT, GRID, LANE, METER, MUTE, PANEL, PLAYHEAD, SOFT, SOLO, TEXT,
+    WARNING, font, mix, stem_color,
+)
 
 AUDIO_EXT = {".wav", ".flac", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".aif", ".aiff", ".wma", ".alac"}
 SHOW_IN_FOLDER = "Show in Finder" if eng.IS_MAC else "Show in folder"
@@ -32,6 +35,15 @@ def title_case(name: str) -> str:
 def clock(seconds: float) -> str:
     s = int(seconds)
     return f"{s // 3600}:{s // 60 % 60:02}:{s % 60:02}" if s >= 3600 else f"{s // 60}:{s % 60:02}"
+
+
+def long_clock(seconds: float) -> str:
+    ms = max(0, round(seconds * 1000))
+    return f"{ms // 60000:02}:{ms // 1000 % 60:02}.{ms % 1000:03}"
+
+
+def show_db(value: float) -> str:
+    return "−∞" if value <= -100 else "0.0" if abs(value) < 0.05 else f"{value:+.1f}".replace("-", "−")
 
 
 def reveal_in_folder(path: Path):
@@ -56,36 +68,48 @@ def audio_paths(mime: QMimeData) -> list[Path]:
 
 
 # --------------------------------------------------------------------------------------
-# Waveforms
+# Waveform data
 # --------------------------------------------------------------------------------------
 
 class Overview:
-    """What the window shows about an audio file: the loudest sample in each of BINS slices,
-    its length and its level."""
-    BINS = 1200
+    """What the window shows about an audio file: lowest, highest and average level in each of
+    BINS slices, its length and its loudness."""
+    BINS = 16000
 
     def __init__(self, path: Path):
         try:
             with sf.SoundFile(str(path)) as f:
-                self._measure(f.blocks(max(1, -(-f.frames // self.BINS)), dtype="float32", always_2d=True),
+                step = max(1, -(-f.frames // self.BINS))
+                self._measure(f.blocks(step * 64, dtype="float32", always_2d=True), step,
                               f.frames, f.samplerate, f.channels)
         except sf.LibsndfileError:
             if not path.exists():
                 raise FileNotFoundError(f"{path.name} isn't there any more") from None
             x, sr = eng.load_audio(path)            # M4A and others that need ffmpeg
             step = max(1, -(-x.shape[1] // self.BINS))
-            self._measure((x[:, i:i + step].T for i in range(0, x.shape[1], step)), x.shape[1], sr, len(x))
+            self._measure((x[:, i:i + step * 64].T for i in range(0, x.shape[1], step * 64)),
+                          step, x.shape[1], sr, len(x))
 
-    def _measure(self, blocks, frames, rate, channels):
-        peaks, energy = [], 0.0
+    def _measure(self, blocks, step, frames, rate, channels):
+        low, high, power = [], [], []
         for b in blocks:
-            peaks.append(float(np.abs(b).max()) if b.size else 0.0)
-            energy += float(np.square(b, dtype=np.float64).sum())
-        self.peaks = np.array(peaks or [0.0], np.float32)
+            starts = np.arange(0, len(b), step)
+            if not len(starts):
+                continue
+            low.append(np.minimum.reduceat(b.min(axis=1), starts))
+            high.append(np.maximum.reduceat(b.max(axis=1), starts))
+            sums = np.add.reduceat(np.square(b, dtype=np.float64).mean(axis=1), starts)
+            power.append(sums / np.minimum(step, len(b) - starts))
+        zero = [np.zeros(1, np.float32)]
+        self.low, self.high = np.concatenate(low or zero), np.concatenate(high or zero)
+        power = np.concatenate(power or zero)
+        self.rms = np.sqrt(power).astype(np.float32)
         self.seconds = frames / rate
+        self.per_second = rate / step
         self.rate, self.channels = rate, channels
-        self.peak_db = eng.db(float(self.peaks.max()))
-        self.rms_db = eng.db((energy / max(1, frames * channels)) ** 0.5)
+        self.peak = float(max(self.high.max(), -self.low.min()))
+        self.peak_db = eng.db(self.peak)
+        self.rms_db = eng.db(float(np.sqrt(power.mean())))
 
 
 class OverviewLoader(QObject):
@@ -95,7 +119,7 @@ class OverviewLoader(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.pool = QThreadPool(self)
-        self.pool.setMaxThreadCount(3)
+        self.pool.setMaxThreadCount(2)
         self.known: dict[Path, Overview] = {}
         self.pending: set[Path] = set()
         self.ready.connect(self._store)
@@ -134,115 +158,472 @@ class _Measure(QRunnable):
         self.loader.ready.emit(self.path, result)
 
 
-class Waveform(QWidget):
-    """Rounded bars, like the app icon. With `progress` set, the finished part shows the
-    colors of the stems it is being split into."""
-    seek = Signal(float)                # 0..1
+# --------------------------------------------------------------------------------------
+# Timeline
+# --------------------------------------------------------------------------------------
 
-    def __init__(self, color: str = SOFT, height: int = 56, margin: int = 3, seekable: bool = False):
+class Timeline(QObject):
+    """The part of the song that all lanes show, the playhead and the loop."""
+    changed = Signal()              # zoom, scroll, loop or length
+    moved = Signal(float, float)    # playhead: from, to
+    seek = Signal(float)            # seconds
+    loop_changed = Signal()
+    MAX_ZOOM = 24
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.length = self.start = self.span = self.pos = 0.0
+        self.loop: tuple[float, float] | None = None
+        self.loop_on = False
+
+    def set_length(self, seconds: float):
+        if seconds != self.length:
+            self.length = self.span = seconds
+            self.start = 0.0
+            self.changed.emit()
+
+    def reset(self):
+        self.length = self.start = self.span = self.pos = 0.0
+        self.loop, self.loop_on = None, False
+        self.changed.emit()
+        self.loop_changed.emit()
+
+    def set_pos(self, t: float):
+        old, self.pos = self.pos, t
+        if self.span and self.span < self.length and not self.start <= t <= self.start + self.span:
+            self.view(t - self.span * 0.05, self.span)      # turn the page
+        self.moved.emit(old, t)
+
+    def view(self, start: float, span: float):
+        span = min(max(span, self.length / self.MAX_ZOOM), self.length)
+        start = min(max(start, 0.0), self.length - span)
+        if (start, span) != (self.start, self.span):
+            self.start, self.span = start, span
+            self.changed.emit()
+
+    def zoom(self, factor: float, around: float | None = None):
+        """Zoom in (factor above 1) or out, keeping the time `around` in its place."""
+        if not self.length:
+            return
+        t = self.start + self.span / 2 if around is None else around
+        span = min(max(self.span / factor, self.length / self.MAX_ZOOM), self.length)
+        self.view(t - (t - self.start) * span / self.span, span)
+
+    def set_loop(self, loop: tuple[float, float] | None, on: bool):
+        self.loop, self.loop_on = loop, on and loop is not None
+        self.changed.emit()
+        self.loop_changed.emit()
+
+    def x(self, t: float, width: int) -> float:
+        return (t - self.start) / self.span * width if self.span else 0.0
+
+    def t(self, x: float, width: int) -> float:
+        return min(max(self.start + x / max(1, width) * self.span, 0.0), self.length)
+
+    def step(self, width: int) -> float:
+        """Seconds between two labels on the ruler."""
+        for s in (0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600):
+            if not self.span or s / self.span * width >= 70:
+                return s
+        return 1800
+
+    def wheel(self, e, width: int) -> bool:
+        """Pinch, or Ctrl / Cmd and the wheel, zooms. Sideways scrolls. True when used."""
+        d = e.pixelDelta() if not e.pixelDelta().isNull() else e.angleDelta() / 2
+        if e.modifiers() & Qt.ControlModifier:
+            self.zoom(1.003 ** d.y(), self.t(e.position().x(), width))
+        elif abs(d.x()) > abs(d.y()) or e.modifiers() & Qt.ShiftModifier:
+            self.view(self.start - (d.x() or d.y()) / max(1, width) * self.span, self.span)
+        else:
+            return False
+        return True
+
+
+class TimeArea(QWidget):
+    """A widget as wide as the lanes, that shows the playhead."""
+
+    def __init__(self, timeline: Timeline):
         super().__init__()
-        self.color, self.margin, self.seekable = color, margin, seekable
-        self.peaks: np.ndarray | None = None
-        self.scale = 1.0
-        self.playhead: float | None = None
-        self.progress: float | None = None
-        self.progress_colors: list[str] = []
-        self.dimmed = False
-        self.setFixedHeight(height)
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        if seekable:
-            self.setCursor(Qt.PointingHandCursor)
+        self.timeline = timeline
+        timeline.changed.connect(self.update)
+        timeline.moved.connect(self._moved)
 
-    def set_state(self, **kw):
-        if any(getattr(self, k) is not v and not np.array_equal(getattr(self, k), v) for k, v in kw.items()):
-            for k, v in kw.items():
-                setattr(self, k, v)
-            self.update()
+    def _moved(self, old: float, new: float):
+        for t in (old, new):
+            self.update(int(self.timeline.x(t, self.width())) - 7, 0, 15, self.height())
+
+    def wheelEvent(self, e):
+        e.accept() if self.timeline.wheel(e, self.width()) else e.ignore()
+
+    def event(self, e):
+        if e.type() == e.Type.NativeGesture and e.gestureType() == Qt.ZoomNativeGesture:
+            self.timeline.zoom(1 + e.value(), self.timeline.t(e.position().x(), self.width()))
+            return True
+        return super().event(e)
+
+
+class Ruler(TimeArea):
+    """Times. Click to jump, drag to mark a loop."""
+
+    def __init__(self, timeline: Timeline):
+        super().__init__(timeline)
+        self.setFixedHeight(26)
+        self.setToolTip("Click to jump, drag to loop a part")
+        self._press: float | None = None
+        self._dragged = False
 
     def mousePressEvent(self, e):
-        if self.seekable and e.button() == Qt.LeftButton:
-            self.seek.emit(min(1.0, max(0.0, e.position().x() / max(1, self.width()))))
+        if e.button() == Qt.LeftButton and self.timeline.length:
+            self._press, self._dragged = e.position().x(), False
 
     def mouseMoveEvent(self, e):
-        if self.seekable and e.buttons() & Qt.LeftButton:
-            self.seek.emit(min(1.0, max(0.0, e.position().x() / max(1, self.width()))))
+        if self._press is None:
+            return
+        if abs(e.position().x() - self._press) > 5:
+            self._dragged = True
+        if self._dragged:
+            a, b = sorted(self.timeline.t(x, self.width()) for x in (self._press, e.position().x()))
+            self.timeline.set_loop((a, max(b, a + 0.1)), True)
+
+    def mouseReleaseEvent(self, e):
+        if self._press is not None and not self._dragged:
+            self.timeline.seek.emit(self.timeline.t(e.position().x(), self.width()))
+        self._press = None
 
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        w, h = self.width(), self.height()
-        bar, step = 3, 5
-        n = max(1, (w + step - bar) // step)
-        if self.peaks is None:
-            heights = np.zeros(n)
-        else:
-            edges = np.linspace(0, len(self.peaks), n + 1).astype(int)
-            loud = np.array([self.peaks[a:max(b, a + 1)].max() for a, b in zip(edges[:-1], edges[1:])])
-            # The power lifts quiet passages, which would otherwise be a flat line.
-            heights = np.clip(loud / max(self.scale, 1e-6), 0, 1) ** 0.7
-        rest = mix(self.color, RAIL, 0.72 if self.dimmed else 0.0)
-        waiting = QColor(LINE)
-        done = -1 if self.progress is None else self.progress * n
-        p.setPen(Qt.NoPen)
-        for i, v in enumerate(heights):
-            if self.progress is None:
-                p.setBrush(rest)
-            elif i < done and self.progress_colors:
-                p.setBrush(QColor(self.progress_colors[i % len(self.progress_colors)]))
-            else:
-                p.setBrush(waiting)
-            bh = max(bar, v * (h - 2 * self.margin))
-            p.drawRoundedRect(QRectF(i * step, (h - bh) / 2, bar, bh), bar / 2, bar / 2)
-        if self.playhead is not None:
-            p.setBrush(QColor(PAPER))
-            p.drawRect(QRectF(min(self.playhead * w, w - 2), 0, 2, h))
+        tl, w, h = self.timeline, self.width(), self.height()
+        p.fillRect(self.rect(), QColor(BAR))
+        if tl.length:
+            if tl.loop:
+                a, b = (tl.x(t, w) for t in tl.loop)
+                p.fillRect(QRectF(a, 0, b - a, h), QColor(ACCENT) if tl.loop_on else QColor(CONTROL))
+            step = tl.step(w)
+            p.setFont(font(10, tabular=True))
+            for i in range(int(tl.start / step * 5), int((tl.start + tl.span) / step * 5) + 2):
+                x = tl.x(i * step / 5, w)
+                p.fillRect(QRectF(x, h - (9 if i % 5 == 0 else 4), 1, 9), QColor(FAINT))
+                if i % 5 == 0:
+                    t = i * step / 5
+                    p.setPen(QColor(SOFT if not (tl.loop_on and tl.loop[0] <= t <= tl.loop[1]) else "#ffffff"))
+                    p.drawText(QRectF(x + 5, 2, 70, 14), Qt.AlignVCenter,
+                               clock(t) + (f"{t % 1:.1f}"[1:] if step < 1 else ""))
+            x = tl.x(tl.pos, w)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(PLAYHEAD))
+            p.drawPolygon(QPolygonF([QPointF(x - 5, h - 9), QPointF(x + 6, h - 9), QPointF(x + 0.5, h - 1)]))
+        p.fillRect(QRectF(0, h - 1, w, 1), QColor(EDGE))
 
 
-# --------------------------------------------------------------------------------------
-# A finished stem
-# --------------------------------------------------------------------------------------
+class Lane(TimeArea):
+    """The waveform of one track: peaks, and inside them the average level."""
 
-class StemLabel(QWidget):
-    """The colored label of a track. Dragging it hands the audio file to a DAW or a folder."""
-
-    def __init__(self, name: str, path: Path, indent: int = 0):
-        super().__init__()
-        self.name, self.path = name, path
-        self.note = ""
+    def __init__(self, timeline: Timeline, color: str):
+        super().__init__(timeline)
+        self.color = color
+        self.overview: Overview | None = None
+        self.scale = 1.0
+        self.gain = 1.0
         self.dimmed = False
-        self._press: QPoint | None = None
-        self.setFixedWidth(172 - indent)
-        self.setCursor(Qt.OpenHandCursor)
-        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
+        self.progress: float | None = None      # of the split, 0..1
+        self.message = ""
+        self._image = None
+        self._image_key = None
+        self.setAttribute(Qt.WA_OpaquePaintEvent)
 
-    def paintEvent(self, _):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        color = mix(stem_color(self.name), RAIL, 0.62) if self.dimmed else QColor(stem_color(self.name))
-        ink = QColor(PAPER if self.dimmed else INK)
-        p.setPen(Qt.NoPen)
-        p.setBrush(color)
-        p.drawRoundedRect(QRectF(self.rect()).adjusted(0, 3, 0, -3), 6, 6)
-        p.setBrush(ink)
-        p.setOpacity(0.45)
-        for x in (9, 13):                   # grip
-            for k in (-1, 0, 1):
-                p.drawEllipse(QRectF(x, self.height() / 2 + k * 5 - 1, 2, 2))
-        p.setOpacity(1)
-        p.setPen(ink)
-        room = QRect(24, 0, self.width() - 30, self.height())
-        lines = [(title_case(self.name), font(15, QFont.Bold))]
-        if self.note:
-            lines.append((self.note, font(12, QFont.Medium, tabular=True)))
-        y = (self.height() - 18 * len(lines)) // 2
-        for text, f in lines:
-            p.setFont(f)
-            text = QFontMetrics(f).elidedText(text, Qt.ElideRight, room.width())
-            p.drawText(QRect(room.x(), y, room.width(), 18), Qt.AlignVCenter | Qt.AlignLeft, text)
-            y += 18
+    def set_state(self, **kw):
+        for k, v in kw.items():
+            setattr(self, k, v)
+        self.update()
 
     def mousePressEvent(self, e):
-        if e.button() == Qt.LeftButton:
+        if e.button() == Qt.LeftButton and self.timeline.length:
+            self.timeline.seek.emit(self.timeline.t(e.position().x(), self.width()))
+
+    def mouseMoveEvent(self, e):
+        if e.buttons() & Qt.LeftButton and self.timeline.length:
+            self.timeline.seek.emit(self.timeline.t(e.position().x(), self.width()))
+
+    def _waveform(self) -> QImage:
+        tl, o = self.timeline, self.overview
+        ratio = self.devicePixelRatioF()
+        w, h = max(1, round(self.width() * ratio)), max(1, round(self.height() * ratio))
+        key = (w, h, tl.start, tl.span, id(o), self.scale, self.gain, self.dimmed)
+        if key == self._image_key:
+            return self._image
+        edges = ((tl.start + np.arange(w + 1) / w * tl.span) * o.per_second).astype(int)
+        inside = edges[:-1] < len(o.high)
+        at = np.minimum(edges, len(o.high))[:-1][inside]
+        end = max(int(min(edges[-1], len(o.high))), int(at[-1]) + 1) if len(at) else 0
+        zoom = (h / 2 - 3 * ratio) * self.gain / max(self.scale, 1e-6)
+
+        def columns(values, combine):
+            col = np.zeros(w, np.float32)
+            if len(at):
+                col[inside] = combine.reduceat(values[:end], at)
+            return np.clip(col * zoom, -h / 2 + ratio, h / 2 - ratio)
+
+        y = (h / 2 - 0.5 - np.arange(h, dtype=np.float32))[:, None]
+        half = 0.5 * ratio                      # silence is still a thin line
+        high, low = np.maximum(columns(o.high, np.maximum), half), np.minimum(columns(o.low, np.minimum), -half)
+        rms = columns(o.rms, np.maximum)
+        peaks = np.clip(np.minimum(high - y, y - low) + 0.5, 0, 1)
+        body = np.clip(rms - np.abs(y) + 0.5, 0, 1) * peaks
+        color = mix(self.color, "#6b7078", 0.65).name() if self.dimmed else self.color
+        outer, inner = mix(color, LANE, 0.62 if self.dimmed else 0.42), mix(color, LANE, 0.4 if self.dimmed else 0)
+        rgba = np.empty((h, w, 4), np.uint8)
+        for i, (a, b) in enumerate(zip((outer.blue(), outer.green(), outer.red()),
+                                       (inner.blue(), inner.green(), inner.red()))):
+            rgba[..., i] = (a + (b - a) * body) * peaks         # premultiplied
+        rgba[..., 3] = peaks * 255
+        self._image = QImage(rgba.data, w, h, 4 * w, QImage.Format_ARGB32_Premultiplied).copy()
+        self._image.setDevicePixelRatio(ratio)
+        self._image_key = key
+        return self._image
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        tl, w, h = self.timeline, self.width(), self.height()
+        p.fillRect(e.rect(), QColor(LANE))
+        if tl.length:
+            step = tl.step(w)
+            for i in range(int(tl.start / step), int((tl.start + tl.span) / step) + 1):
+                p.fillRect(QRectF(tl.x(i * step, w), 0, 1, h), QColor(GRID))
+            if tl.loop and tl.loop_on:
+                a, b = (tl.x(t, w) for t in tl.loop)
+                tint = QColor(ACCENT); tint.setAlphaF(0.13)
+                p.fillRect(QRectF(a, 0, b - a, h), tint)
+        p.fillRect(QRectF(0, h // 2, w, 1), QColor(GRID))
+        if self.overview and tl.span:
+            p.drawImage(QPointF(0, 0), self._waveform())
+        if self.progress is not None and tl.length:
+            x = tl.x(self.progress * tl.length, w)
+            veil = QColor(LANE); veil.setAlphaF(0.72)
+            p.fillRect(QRectF(x, 0, w - x, h), veil)
+            p.fillRect(QRectF(x, 0, 1, h), QColor(ACCENT))
+        if self.message:
+            p.setPen(QColor(FAINT))
+            p.setFont(font(12))
+            p.drawText(self.rect().adjusted(14, 0, -14, 0), Qt.AlignVCenter | Qt.AlignLeft, self.message)
+        if tl.length:
+            p.fillRect(QRectF(int(tl.x(tl.pos, w)), 0, 1, h), QColor(PLAYHEAD))
+        p.fillRect(QRectF(0, h - 1, w, 1), QColor(EDGE))
+
+
+# --------------------------------------------------------------------------------------
+# Controls
+# --------------------------------------------------------------------------------------
+
+class Meter(QWidget):
+    """Left and right peak level from -60 to 0 dB, with a slow fall."""
+    FALL = 26       # dB per second
+
+    def __init__(self, vertical: bool = True):
+        super().__init__()
+        self.vertical = vertical
+        self.db = [-60.0, -60.0]
+        self.clipped = False
+        self._time = 0.0
+        if vertical:
+            self.setFixedWidth(11)
+            self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
+        else:
+            self.setFixedSize(150, 11)
+            self.setToolTip("Output level. The right end lights up when the output clips: click to clear.")
+
+    def feed(self, peaks: tuple[float, float] | None):
+        now = time.monotonic()
+        fall = self.FALL * min(now - self._time, 0.2)
+        self._time = now
+        new = [max(-60.0, eng.db(v)) for v in (peaks or (0.0, 0.0))]
+        db = [max(a, b - fall) for a, b in zip(new, self.db)]
+        if peaks and max(peaks) > 1.0 and not self.clipped:
+            self.clipped = True
+            self.update()
+        if db != self.db:
+            self.db = db
+            self.update()
+
+    def silence(self):
+        self.db = [-60.0, -60.0]
+        self.update()
+
+    def mousePressEvent(self, _):
+        self.clipped = False
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        w, h = self.width(), self.height()
+        p.fillRect(self.rect(), QColor(EDGE))
+        long = (h if self.vertical else w - 8) - 2
+        thick = ((w if self.vertical else h) - 3) / 2
+        for ch, db in enumerate(self.db):
+            for lo, hi, color in ((-60, -12, METER[0]), (-12, -3, METER[1]), (-3, 0, METER[2])):
+                a, full, b = ((v + 60) / 60 * long for v in (lo, hi, min(max(db, lo), hi)))
+                for start, end, c in ((a, full, mix(color, LANE, 0.84)), (a, b, QColor(color))):
+                    across = 1 + ch * (thick + 1)
+                    p.fillRect(QRectF(across, 1 + long - end, thick, end - start) if self.vertical
+                               else QRectF(1 + start, across, end - start, thick), c)
+        if not self.vertical:
+            p.fillRect(QRectF(w - 7, 1, 6, h - 2), QColor(METER[2]) if self.clipped else mix(METER[2], LANE, 0.8))
+
+
+class Fader(QSlider):
+    """Level in dB, from silence to +6. Double-click for 0 dB."""
+
+    def __init__(self, name: str):
+        super().__init__(Qt.Horizontal)
+        self.setRange(-120, 12)         # half dB steps
+        self.setValue(0)
+        self.setPageStep(6)
+        self.setFocusPolicy(Qt.TabFocus)
+        self.setAccessibleName(name)
+        self.setToolTip("Level while listening. The files aren't changed. Double-click for 0 dB.")
+
+    def db(self) -> float:
+        return -120.0 if self.value() == self.minimum() else self.value() / 2
+
+    def gain(self) -> float:
+        return 0.0 if self.value() == self.minimum() else 10 ** (self.db() / 20)
+
+    def mouseDoubleClickEvent(self, _):
+        self.setValue(0)
+
+    def wheelEvent(self, e):
+        e.ignore()
+
+
+class SmallButton(QAbstractButton):
+    """A drawn button: a letter (mute, solo) or an icon (transport)."""
+
+    def __init__(self, face: str, tip: str, on_color: str = ACCENT, size: tuple[int, int] = (22, 18),
+                 checkable: bool = True):
+        super().__init__()
+        self.face, self.on_color = face, on_color
+        self.setCheckable(checkable)
+        self.setToolTip(tip)
+        self.setAccessibleName(tip)
+        self.setFixedSize(*size)
+        self.setFocusPolicy(Qt.TabFocus)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        on = self.isChecked()
+        p.setPen(QPen(QColor(ACCENT if self.hasFocus() else EDGE), 1))
+        p.setBrush(QColor(self.on_color) if on else QColor("#42474f" if self.underMouse() and self.isEnabled()
+                                                           else CONTROL))
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 3, 3)
+        ink = QColor(EDGE if on and len(self.face) == 1 else "#ffffff" if on else TEXT if self.isEnabled() else FAINT)
+        if len(self.face) == 1:
+            p.setPen(ink)
+            p.setFont(font(11, QFont.DemiBold))
+            p.drawText(self.rect(), Qt.AlignCenter, self.face)
+            return
+        p.translate(self.width() / 2, self.height() / 2)
+        p.setPen(Qt.NoPen)
+        p.setBrush(ink)
+        if self.face == "play":
+            p.drawPolygon(QPolygonF([QPointF(-4.5, -6.5), QPointF(-4.5, 6.5), QPointF(6.5, 0)]))
+        elif self.face == "pause":
+            p.drawRect(QRectF(-5, -6, 3.5, 12))
+            p.drawRect(QRectF(1.5, -6, 3.5, 12))
+        elif self.face == "start":
+            p.drawRect(QRectF(-6, -5.5, 2, 11))
+            p.drawPolygon(QPolygonF([QPointF(6, -5.5), QPointF(6, 5.5), QPointF(-3, 0)]))
+        elif self.face == "loop":
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(ink, 1.6))
+            p.drawRoundedRect(QRectF(-7, -4.5, 14, 9), 4.5, 4.5)
+            p.setPen(Qt.NoPen)
+            p.setBrush(ink)
+            p.drawPolygon(QPolygonF([QPointF(-1.5, -8), QPointF(-1.5, -1), QPointF(3.5, -4.5)]))
+
+
+class Check(QCheckBox):
+    def __init__(self, text: str, tip: str = ""):
+        super().__init__(text)
+        self.setToolTip(tip)
+
+    def sizeHint(self):
+        return QSize(QFontMetrics(self.font()).horizontalAdvance(self.text()) + 26, 22)
+
+    def minimumSizeHint(self):
+        return self.sizeHint()
+
+    def hitButton(self, pos):
+        return self.rect().contains(pos)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        on, live = self.isChecked(), self.isEnabled()
+        box = QRectF(0.5, self.height() / 2 - 7, 14, 14)
+        p.setPen(QPen(QColor(ACCENT if self.hasFocus() else EDGE), 1))
+        p.setBrush(QColor(ACCENT) if on and live else QColor(CONTROL))
+        p.drawRoundedRect(box, 3, 3)
+        if on:
+            p.setPen(QPen(QColor("#ffffff" if live else FAINT), 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.drawPolyline(QPolygonF([box.topLeft() + d for d in
+                                      (QPointF(3.3, 7.3), QPointF(6, 10), QPointF(10.8, 4.2))]))
+        p.setPen(QColor(TEXT if live else FAINT))
+        p.drawText(self.rect().adjusted(22, 0, 0, 0), Qt.AlignVCenter, self.text())
+
+
+class ComboBox(QComboBox):
+    def __init__(self, name: str):
+        super().__init__()
+        self.setAccessibleName(name)
+        self.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.setMinimumContentsLength(4)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def wheelEvent(self, e):
+        e.ignore()          # scrolling the page must not change a setting
+
+    def paintEvent(self, _):
+        p = QStylePainter(self)
+        opt = QStyleOptionComboBox()
+        self.initStyleOption(opt)
+        opt.currentText = self.fontMetrics().elidedText(opt.currentText, Qt.ElideRight, self.width() - 48)
+        p.drawComplexControl(QStyle.CC_ComboBox, opt)
+        p.drawControl(QStyle.CE_ComboBoxLabel, opt)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(QPen(QColor(SOFT if self.isEnabled() else FAINT), 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        x, y = self.width() - 15, self.height() / 2 - 1.5
+        p.drawPolyline(QPolygonF([QPoint(x, 0), QPoint(x + 3, 3), QPoint(x + 6, 0)]).translated(0, y))
+
+
+# --------------------------------------------------------------------------------------
+# Tracks
+# --------------------------------------------------------------------------------------
+
+class TrackHeader(QWidget):
+    """Name and controls of a track. Dragging it hands the audio file to a DAW or a folder."""
+    WIDTH = 236
+
+    def __init__(self, name: str, path: Path | None, child: bool):
+        super().__init__()
+        self.name, self.path, self.child = name, path, child
+        self.dimmed = path is None
+        self._press: QPoint | None = None
+        self.setFixedWidth(self.WIDTH)
+        if path:
+            self.setCursor(Qt.OpenHandCursor)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        w, h = self.width(), self.height()
+        p.fillRect(self.rect(), QColor(PANEL))
+        color = QColor(stem_color(self.name)) if not self.dimmed else mix(stem_color(self.name), PANEL, 0.55)
+        p.fillRect(QRect(12 if self.child else 0, 0, 4, h - 1), color)
+        p.fillRect(QRect(0, h - 1, w, 1), QColor(EDGE))
+        p.fillRect(QRect(w - 1, 0, 1, h), QColor(EDGE))
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton and self.path:
             self._press = e.position().toPoint()
 
     def mouseReleaseEvent(self, _):
@@ -263,344 +644,97 @@ class StemLabel(QWidget):
         drag.exec(Qt.CopyAction)
 
 
-class LetterButton(QAbstractButton):
-    """Mute and solo."""
-
-    def __init__(self, letter: str, tip: str):
-        super().__init__()
-        self.setText(letter)
-        self.setCheckable(True)
-        self.setToolTip(tip)
-        self.setAccessibleName(tip)
-        self.setFixedSize(28, 28)
-        self.setFocusPolicy(Qt.TabFocus)
-
-    def paintEvent(self, _):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        on = self.isChecked()
-        p.setPen(QPen(QColor(PAPER), 1) if self.hasFocus() else Qt.NoPen)
-        p.setBrush(QColor(PAPER) if on else QColor(LINE if self.underMouse() else RAISED))
-        p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 5, 5)
-        p.setPen(QColor(INK if on else PAPER))
-        p.setFont(font(13, QFont.Bold))
-        p.drawText(self.rect(), Qt.AlignCenter, self.text())
-
-
 class Track(QWidget):
-    """One stem: label, mute, solo, waveform, level and a menu. Tracks are stacked without
-    a gap, so the playhead is one line through all of them."""
-    HEIGHT = 66
+    """Header and lane of the song, a stem, or (without a path) a stem that is still to come."""
     changed = Signal()
-    seek = Signal(float)
     save_requested = Signal(object)
 
-    def __init__(self, name: str, path: Path, full: bool = False, child: bool = False):
+    def __init__(self, timeline: Timeline, name: str, path: Path | None = None, full: bool = False,
+                 child: bool = False):
         super().__init__()
-        self.setObjectName("clear")
         self.name, self.path, self.full = name, path, full
-        indent = 20 if child else 0
-        self.label = StemLabel(name, path, indent)
-        self.mute = LetterButton("M", f"Mute {name}")
-        self.solo = LetterButton("S", f"Solo {name}")
-        if full:        # its parts are playing already
-            self.mute.setChecked(True)
-        self.wave = Waveform(stem_color(name), height=self.HEIGHT, margin=7, seekable=True)
-        self.wave.seek.connect(self.seek)
-        self.level = QSlider(Qt.Horizontal)
-        self.level.setRange(0, 100)
-        self.level.setValue(100)
-        self.level.setFixedWidth(76)
-        self.level.setFocusPolicy(Qt.TabFocus)
-        self.level.setAccessibleName(f"Level of {name}")
-        self.level.setToolTip("Level while listening. The file isn't changed.")
-        menu = QMenu(self)
-        menu.addAction("Save as…", lambda: self.save_requested.emit(self))
-        menu.addAction(SHOW_IN_FOLDER, lambda: reveal_in_folder(self.path))
-        more = QPushButton("•••")
-        more.setObjectName("plain")
-        more.setFocusPolicy(Qt.TabFocus)
-        more.setAccessibleName(f"More for {name}")
-        more.setMenu(menu)
+        self.head = TrackHeader(name, path, child)
+        self.lane = Lane(timeline, stem_color(name))
+        self.setMinimumHeight(56)
+        self.setMaximumHeight(104)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        row.addWidget(self.head)
+        row.addWidget(self.lane, 1)
 
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(indent, 0, 0, 0)
-        lay.setSpacing(6)
-        lay.addWidget(self.label)
-        lay.addWidget(self.mute)
-        lay.addWidget(self.solo)
-        lay.addSpacing(6)
-        lay.addWidget(self.wave, 1)
-        lay.addSpacing(8)
-        lay.addWidget(self.level)
-        lay.addWidget(more)
-        self.setFixedHeight(self.HEIGHT)
-        self.label.setToolTip("Drag into your DAW or a folder")
+        self.title = QLabel(title_case(name))
+        self.title.setFont(font(13, QFont.DemiBold))
+        self.note = QLabel()
+        self.note.setObjectName("soft")
+        self.note.setFont(font(11, tabular=True))
+        self.mute = SmallButton("M", f"Mute {name}", MUTE)
+        self.solo = SmallButton("S", f"Solo {name}", SOLO)
+        self.fader = Fader(f"Level of {name}")
+        self.readout = QLabel()
+        self.readout.setFont(font(11, tabular=True))
+        self.readout.setObjectName("soft")
+        self.readout.setFixedWidth(34)
+        self.readout.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.meter = Meter()
+
+        top = QHBoxLayout(); top.setSpacing(6)
+        top.addWidget(self.title); top.addStretch(1); top.addWidget(self.note)
+        low = QHBoxLayout(); low.setSpacing(4)
+        low.addWidget(self.mute); low.addWidget(self.solo); low.addSpacing(4)
+        low.addWidget(self.fader, 1); low.addWidget(self.readout)
+        text = QVBoxLayout(); text.setSpacing(5)
+        text.addStretch(1); text.addLayout(top); text.addLayout(low); text.addStretch(1)
+        inner = QHBoxLayout(self.head)
+        inner.setContentsMargins(26 if child else 14, 4, 7, 5)
+        inner.setSpacing(8)
+        inner.addLayout(text, 1); inner.addWidget(self.meter)
+
+        if path is None:
+            for w in (self.mute, self.solo, self.fader, self.readout, self.meter, self.note):
+                w.hide()
+            self.title.setObjectName("soft")
+        elif full:
+            self.mute.setChecked(True)          # its parts are playing already
         self.mute.toggled.connect(self.changed)
         self.solo.toggled.connect(self.changed)
-        self.level.valueChanged.connect(self.changed)
+        self.fader.valueChanged.connect(self._fader_moved)
+        self._fader_moved()
+
+    def _fader_moved(self):
+        self.readout.setText(show_db(self.fader.db()))
+        self.changed.emit()
+
+    def contextMenuEvent(self, e):
+        if not self.path:
+            return
+        menu = QMenu(self)
+        if self.name != "original":
+            menu.addAction("Save as…", lambda: self.save_requested.emit(self))
+        menu.addAction(SHOW_IN_FOLDER, lambda: reveal_in_folder(self.path))
+        menu.exec(e.globalPos())
 
     def show_overview(self, o):
         if isinstance(o, Exception):
-            self.label.note = "File not found" if isinstance(o, FileNotFoundError) else "Can't be read"
-            self.label.setToolTip(str(o))
+            self.note.setText("Not found" if isinstance(o, FileNotFoundError) else "Unreadable")
+            self.lane.set_state(message=str(o))
+            return
+        self.lane.set_state(overview=o, message="")
+        tip = f"{o.rate / 1000:g} kHz, peak {o.peak_db:.1f} dBFS, average {o.rms_db:.1f} dBFS"
+        if o.rms_db < -60:
+            self.note.setText("Silent")
+            tip = "Almost silent, so probably not in this song\n" + tip
         else:
-            self.wave.set_state(peaks=o.peaks)
-            if o.rms_db < -60:
-                self.label.note = "Almost silent"
-                self.label.setToolTip("Probably not in this song")
-            else:
-                self.label.note = "All parts together" if self.full else f"Peak {o.peak_db:.1f} dB".replace("-", "−")
-                self.label.setToolTip(f"Drag into your DAW or a folder\n{o.rate / 1000:g} kHz, "
-                                      f"peak {o.peak_db:.1f} dBFS, average {o.rms_db:.1f} dBFS")
-        self.label.update()
+            self.note.setText(f"{show_db(o.peak_db)} dB")
+        if self.full:
+            tip = "The parts below in one piece. Muted, because they are playing already.\n" + tip
+        self.head.setToolTip(tip + "\nDrag into your DAW or a folder. Right-click for more.")
 
     def set_audible(self, on: bool):
-        self.label.dimmed = not on
-        self.label.update()
-        self.wave.set_state(dimmed=not on)
-
-
-# --------------------------------------------------------------------------------------
-# Setting up a split
-# --------------------------------------------------------------------------------------
-
-class Option(QAbstractButton):
-    """A choice with a title and an explanation. Round marks pick one, square marks any."""
-
-    def __init__(self, title: str, detail: str, exclusive: bool):
-        super().__init__()
-        self.setText(title)
-        self.detail, self.exclusive = detail, exclusive
-        self.setAccessibleDescription(detail)
-        self.setCheckable(True)
-        self.setAutoExclusive(exclusive)
-        self.setCursor(Qt.PointingHandCursor)
-        policy = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        policy.setHeightForWidth(True)
-        self.setSizePolicy(policy)
-
-    def _detail_height(self, width: int) -> int:
-        return QFontMetrics(font(13)).boundingRect(
-            QRect(0, 0, max(60, width - 50), 1000), Qt.TextWordWrap, self.detail).height()
-
-    def hasHeightForWidth(self):
-        return True
-
-    def heightForWidth(self, w):
-        return 34 + self._detail_height(w) + 6
-
-    def sizeHint(self):
-        return QSize(300, self.heightForWidth(300))
-
-    def minimumSizeHint(self):
-        return QSize(220, 60)
-
-    def paintEvent(self, _):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        on, live = self.isChecked(), self.isEnabled()
-        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        p.setPen(QPen(QColor(PAPER)) if self.hasFocus() else Qt.NoPen)
-        p.setBrush(QColor(RAISED) if live and (on or self.underMouse()) else QColor(DESK))
-        p.drawRoundedRect(r, 6, 6)
-        p.setOpacity(1 if live else 0.45)
-        mark = QRectF(13, 12, 16, 16)
-        radius = 8 if self.exclusive else 4
-        p.setPen(QPen(QColor(PAPER if on else SOFT), 1.5))
-        p.setBrush(QColor(PAPER) if on else Qt.NoBrush)
-        p.drawRoundedRect(mark, radius, radius)
-        if on and self.exclusive:
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(INK))
-            p.drawEllipse(mark.center(), 3.2, 3.2)
-        elif on:
-            p.setPen(QPen(QColor(INK), 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-            p.setBrush(Qt.NoBrush)
-            p.drawPolyline(QPolygonF([mark.topLeft() + d for d in
-                                      (QPoint(4, 8), QPoint(7, 11), QPoint(12, 5))]))
-        p.setPen(QColor(PAPER))
-        p.setFont(font(15, QFont.DemiBold))
-        p.drawText(QRect(40, 9, self.width() - 50, 22), Qt.AlignVCenter, self.text())
-        p.setPen(QColor(SOFT))
-        p.setFont(font(13))
-        p.drawText(QRect(40, 32, self.width() - 50, self.height()), Qt.TextWordWrap, self.detail)
-
-    def enterEvent(self, e):
-        self.update()
-        super().enterEvent(e)
-
-    def leaveEvent(self, e):
-        self.update()
-        super().leaveEvent(e)
-
-
-class Tag(QWidget):
-    """A small stem label, in the color its track will have."""
-
-    def __init__(self, name: str):
-        super().__init__()
-        self.name = name
-        self._font = font(13, QFont.DemiBold)
-        self.setFixedSize(QFontMetrics(self._font).horizontalAdvance(title_case(name)) + 18, 24)
-
-    def paintEvent(self, _):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(stem_color(self.name)))
-        p.drawRoundedRect(QRectF(self.rect()), 5, 5)
-        p.setPen(QColor(INK))
-        p.setFont(self._font)
-        p.drawText(self.rect(), Qt.AlignCenter, title_case(self.name))
-
-
-class FlowLayout(QLayout):
-    """Lays widgets out in rows, like words in a paragraph."""
-
-    def __init__(self, gap: int = 6):
-        super().__init__()
-        self.gap, self.items = gap, []
-        self.setContentsMargins(0, 0, 0, 0)
-
-    def addItem(self, item): self.items.append(item)
-    def count(self): return len(self.items)
-    def itemAt(self, i): return self.items[i] if 0 <= i < len(self.items) else None
-    def takeAt(self, i): return self.items.pop(i) if 0 <= i < len(self.items) else None
-    def expandingDirections(self): return Qt.Orientation(0)
-    def hasHeightForWidth(self): return True
-    def heightForWidth(self, w): return self._arrange(QRect(0, 0, w, 0), False)
-    def sizeHint(self): return self.minimumSize()
-
-    def minimumSize(self):
-        size = QSize()
-        for i in self.items:
-            size = size.expandedTo(i.minimumSize())
-        return size
-
-    def setGeometry(self, rect):
-        super().setGeometry(rect)
-        self._arrange(rect, True)
-
-    def _arrange(self, rect, move):
-        x, y, row = rect.x(), rect.y(), 0
-        for i in self.items:
-            s = i.sizeHint()
-            if x > rect.x() and x + s.width() > rect.right() + 1:
-                x, y, row = rect.x(), y + row + self.gap, 0
-            if move:
-                i.setGeometry(QRect(QPoint(x, y), s))
-            x += s.width() + self.gap
-            row = max(row, s.height())
-        return y + row - rect.y()
-
-
-class Tags(QWidget):
-    def __init__(self):
-        super().__init__()
-        self.setObjectName("clear")
-        self.names: list[str] = []
-        self.flow = FlowLayout()
-        self.setLayout(self.flow)
-        policy = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
-        policy.setHeightForWidth(True)
-        self.setSizePolicy(policy)
-
-    def show_names(self, names: list[str]):
-        if names == self.names:
-            return
-        self.names = names
-        while self.flow.count():
-            w = self.flow.takeAt(0).widget()
-            w.hide()
-            w.deleteLater()
-        for n in names:
-            self.flow.addWidget(Tag(n))
-        self.setAccessibleName(", ".join(names))
-        self.updateGeometry()
-
-
-class ComboBox(QComboBox):
-    def __init__(self, name: str):
-        super().__init__()
-        self.setAccessibleName(name)
-        self.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.setMinimumContentsLength(4)
-
-    def wheelEvent(self, e):
-        e.ignore()          # scrolling the page must not change a setting
-
-    def paintEvent(self, _):
-        p = QStylePainter(self)
-        opt = QStyleOptionComboBox()
-        self.initStyleOption(opt)
-        opt.currentText = self.fontMetrics().elidedText(opt.currentText, Qt.ElideRight, self.width() - 54)
-        p.drawComplexControl(QStyle.CC_ComboBox, opt)
-        p.drawControl(QStyle.CE_ComboBoxLabel, opt)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(QPen(QColor(SOFT if self.isEnabled() else LINE), 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        x, y = self.width() - 18, self.height() / 2 - 2
-        p.drawPolyline(QPolygonF([QPoint(x, 0), QPoint(x + 4, 4), QPoint(x + 8, 0)]).translated(0, y))
-
-
-def field(name: str, box: QWidget) -> QWidget:
-    w = QWidget()
-    w.setObjectName("clear")
-    lay = QVBoxLayout(w)
-    lay.setContentsMargins(0, 0, 0, 0)
-    lay.setSpacing(5)
-    label = QLabel(name)
-    label.setObjectName("soft")
-    label.setBuddy(box)
-    lay.addWidget(label)
-    lay.addWidget(box)
-    return w
-
-
-# --------------------------------------------------------------------------------------
-# Empty window
-# --------------------------------------------------------------------------------------
-
-class SplitMark(QWidget):
-    """The icon's bars standing together as one song. They come apart when files are dragged
-    over the window."""
-    BARS = (("vocals", .77), ("drums", .45), ("bass", 1.0), ("guitar", .61), ("piano", .86), ("other", .39))
-
-    def __init__(self):
-        super().__init__()
-        self.setFixedSize(420, 190)
-        self.apart = 0.0
-        self.anim = QVariantAnimation(self)
-        self.anim.setDuration(260)
-        self.anim.setEasingCurve(QEasingCurve.OutCubic)
-        self.anim.valueChanged.connect(self._move)
-
-    def _move(self, v):
-        self.apart = v
-        self.update()
-
-    def set_apart(self, on: bool):
-        self.anim.stop()
-        self.anim.setStartValue(self.apart)
-        self.anim.setEndValue(1.0 if on else 0.0)
-        self.anim.start()
-
-    def paintEvent(self, _):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        bar, tall = 18, 150
-        step = 30 + 38 * self.apart
-        x0 = (self.width() - step * (len(self.BARS) - 1)) / 2
-        p.setFont(font(13, QFont.DemiBold))
-        for i, (name, h) in enumerate(self.BARS):
-            x = x0 + i * step
-            p.setOpacity(1)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(stem_color(name)))
-            p.drawRoundedRect(QRectF(x - bar / 2, 4 + tall * (1 - h) / 2, bar, tall * h), bar / 2, bar / 2)
-            p.setOpacity(self.apart)
-            p.setPen(QColor(PAPER))
-            p.drawText(QRectF(x - 34, tall + 14, 68, 20), Qt.AlignCenter, title_case(name))
+        self.head.dimmed = not on
+        self.head.update()
+        self.lane.set_state(dimmed=not on, gain=self.fader.gain())
 
 
 # --------------------------------------------------------------------------------------
@@ -612,49 +746,43 @@ SONG = Qt.UserRole + 1
 
 class SongDelegate(QStyledItemDelegate):
     def sizeHint(self, option, index):
-        return QSize(100, 58)
+        return QSize(100, 46)
 
     def paint(self, p, option, index):
         s = index.data(SONG)
         p.save()
         p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(option.rect).adjusted(8, 2, -8, -2)
+        r = option.rect
         chosen = bool(option.state & QStyle.State_Selected)
-        p.setPen(QPen(QColor(SOFT)) if option.widget.tabbed and chosen else Qt.NoPen)
-        p.setBrush(QColor(RAISED) if chosen else QColor(RAIL) if not option.state & QStyle.State_MouseOver
-                   else mix(RAIL, RAISED, 0.5))
-        p.drawRoundedRect(r, 6, 6)
-        x, w = int(r.x()) + 12, int(r.width()) - 24
-        f = font(14, QFont.DemiBold)
-        p.setFont(f)
-        p.setPen(QColor(PAPER))
-        p.drawText(QRect(x, int(r.y()) + 8, w, 20), Qt.AlignVCenter,
-                   QFontMetrics(f).elidedText(s.path.stem, Qt.ElideRight, w))
-        y = int(r.y()) + 30
+        p.fillRect(r, QColor("#33435a") if chosen else QColor(BAR) if option.state & QStyle.State_MouseOver
+                   else QColor(PANEL))
+        if chosen and option.widget.tabbed:
+            p.setPen(QColor(ACCENT))
+            p.drawRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -1.5))
+        p.fillRect(QRect(r.x(), r.bottom(), r.width(), 1), QColor(EDGE))
+        x, y, w = r.x() + 12, r.y() + 6, r.width() - 24
+        name = font(13, QFont.Medium)
+        p.setFont(name)
+        p.setPen(QColor(TEXT))
+        p.drawText(QRect(x, y, w, 17), Qt.AlignVCenter,
+                   QFontMetrics(name).elidedText(s.path.stem, Qt.ElideRight, w))
+        y += 17
+        small = font(11, tabular=True)
+        p.setFont(small)
+        color, right = SOFT, s.status
         if s.state == "running":
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(LINE))
-            p.drawRoundedRect(QRectF(x, y + 7, w - 44, 4), 2, 2)
-            p.setBrush(QColor(PAPER))
-            p.drawRoundedRect(QRectF(x, y + 7, max(4, (w - 44) * s.progress), 4), 2, 2)
-            p.setPen(QColor(SOFT))
-            p.setFont(font(13, tabular=True))
-            p.drawText(QRect(x, y, w, 18), Qt.AlignRight | Qt.AlignVCenter, f"{s.progress:.0%}")
+            right, color = f"{s.progress:.0%}", TEXT
+            p.fillRect(QRectF(r.x(), r.bottom() - 2, r.width(), 2), QColor(LANE))
+            p.fillRect(QRectF(r.x(), r.bottom() - 2, r.width() * s.progress, 2), QColor(ACCENT))
         elif s.state == "done":
-            names = [n for n in s.result.stems if n not in s.result.full_stems]
-            for i, n in enumerate(names):
-                p.setPen(Qt.NoPen)
-                p.setBrush(QColor(stem_color(n)))
-                p.drawRoundedRect(QRectF(x + i * 7, y + 3, 4, 12), 2, 2)
-            p.setPen(QColor(SOFT))
-            p.setFont(font(13))
-            p.drawText(QRect(x + len(names) * 7 + 6, y, w, 18), Qt.AlignVCenter, f"{len(names)} stems")
-        else:
-            p.setPen(QColor(WARNING if s.state == "failed" else SOFT))
-            f = font(13)
-            p.setFont(f)
-            p.drawText(QRect(x, y, w, 18), Qt.AlignVCenter,
-                       QFontMetrics(f).elidedText(s.status, Qt.ElideRight, w))
+            right = f"{len(s.result.stems) - len(s.result.full_stems)} stems"
+            color = METER[0]
+        elif s.state == "failed":
+            right, color = "Failed", WARNING
+        p.setPen(QColor(SOFT))
+        p.drawText(QRect(x, y, w, 16), Qt.AlignVCenter, s.info or s.path.suffix[1:].upper())
+        p.setPen(QColor(color))
+        p.drawText(QRect(x, y, w, 16), Qt.AlignVCenter | Qt.AlignRight, right)
         p.restore()
 
 
