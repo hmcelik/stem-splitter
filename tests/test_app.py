@@ -1,6 +1,7 @@
 """Fast checks that need no model downloads:  python -m pytest tests/test_app.py"""
 import os
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -131,8 +132,8 @@ def test_removing_a_song_during_a_run_keeps_the_right_one_active(window):
     assert [s.path.name for s in window.songs] == ["b.wav", "c.wav"]
     assert window.running_indices == [0, 1]
     window._on_failed(0, "boom")
-    assert window.songs[0].status == "✗ boom"
-    assert "b.wav" in window.song_title.text()
+    assert (window.songs[0].state, window.songs[0].status) == ("failed", "boom")
+    assert window.song_title.text() == "b"
 
 
 def test_songs_with_the_same_name_get_their_own_folder(window):
@@ -141,6 +142,84 @@ def test_songs_with_the_same_name_get_their_own_folder(window):
         for s in window.songs:
             window._assign_folder(s)
     assert [s.out_name for s in window.songs] == ["Song", "song (2)", "other"]
+
+
+@pytest.mark.parametrize("options", [
+    {}, {"preset": "sw6", "residual": "file"}, {"preset": "vox2", "dereverb": True},
+    {"split_vocals": True, "dereverb": True}, {"split_vocals": True, "dereverb": True, "keep_full": False},
+])
+def test_announced_stems_are_the_ones_written(monkeypatch, song, tmp_path, options):
+    monkeypatch.setattr(FakeSeparator, "stems", (*FakeSeparator.stems, "lead", "dry"))
+    job = eng.Job(song, tmp_path / "out", **options)
+    res = make_engine(monkeypatch, FakeSeparator()).run(job)
+    assert eng.expected_stems(job) == (list(res.stems), res.full_stems)
+
+
+def wait_for(condition, seconds=20):
+    from PySide6.QtWidgets import QApplication
+    end = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < end, "timed out"
+        QApplication.processEvents()
+        time.sleep(0.005)
+
+
+def test_split_in_the_window_shows_tracks(monkeypatch, window, song, tmp_path):
+    other = song.with_name("other.wav")
+    other.write_bytes(song.read_bytes())
+    fake = FakeSeparator()
+    monkeypatch.setattr(window.engine, "_get_separator", lambda *a: fake)
+    window._set_out_dir(tmp_path / "stems")
+    window.modes["sw6"].setChecked(True)
+    window.add_files([song])
+    window.start()
+    window.add_files([other])                # added while the first one is being split
+    window.start()
+    wait_for(lambda: all(s.state == "done" for s in window.songs) and not window.running_indices)
+    assert window.views.currentWidget() is window.mixer_view
+    wait_for(lambda: all(t.wave.peaks is not None for t in window.tracks))
+    assert [t.name for t in window.tracks] == list(eng.PRESETS["sw6"].stems)
+    assert window.length == pytest.approx(SECONDS)
+
+    window.tracks[0].solo.click()
+    assert [n for n, g in window.player._feeder.gains.items() if g] == ["vocals"]
+    window.tracks[0].solo.click()
+    window.tracks[1].mute.click()
+    assert [n for n, g in window.player._feeder.gains.items() if not g] == ["drums"]
+
+
+def test_cancelling_a_second_split_keeps_the_first_stems(monkeypatch, window, song, tmp_path):
+    fake = FakeSeparator()
+    monkeypatch.setattr(window.engine, "_get_separator", lambda *a: fake)
+    window._set_out_dir(tmp_path / "stems")
+    window.add_files([song])
+    window.start()
+    wait_for(lambda: window.songs[0].state == "done" and not window.running_indices)
+    first = window.songs[0].result
+    fake.started = window.engine.cancel
+    window._split_again()
+    window.start()
+    wait_for(lambda: not window.running_indices)
+    assert window.songs[0].result is first and window.songs[0].state == "done"
+    assert window.views.currentWidget() is window.mixer_view
+
+
+def test_stem_mixer_sums_with_levels_and_stays_in_sync(tmp_path):
+    from stemsplitter.player import StemMixer
+    rng = np.random.default_rng(1)
+    stems = {n: rng.uniform(-0.3, 0.3, (5000, 2)).astype(np.float32) for n in ("a", "b")}
+    paths = {}
+    for n, x in stems.items():
+        paths[n] = tmp_path / f"{n}.wav"
+        sf.write(str(paths[n]), x, 48000, subtype="FLOAT")
+    m = StemMixer(paths)
+    assert np.allclose(m.read(1000, {}), (stems["a"] + stems["b"])[:1000])
+    for _ in range(2):                       # the first block fades b out, the second is without it
+        block = m.read(1000, {"b": 0.0})
+    assert np.allclose(block, stems["a"][2000:3000])
+    m.read(1000, {"b": 1.0})
+    assert np.allclose(m.read(9999, {}), (stems["a"] + stems["b"])[4000:])
+    m.close()
 
 
 def test_app_data_dir_on_a_mac(monkeypatch, tmp_path):
