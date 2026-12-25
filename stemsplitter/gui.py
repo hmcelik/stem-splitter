@@ -7,6 +7,8 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import traceback
 from dataclasses import dataclass
@@ -230,6 +232,9 @@ class MainWindow(QMainWindow):
         self.shown: SongEntry | None = None
         self.tracks: list[Track] = []
         self._loaded: dict[str, Path] = {}          # what the player has open
+        self._at = 0.0                              # playhead, seconds
+        self._copy_dir: dict[Path, tempfile.TemporaryDirectory] = {}   # song -> folder of its decoded copy
+        self._copy_file: dict[Path, Path | None] = {}                  # song -> decoded copy (None: failed)
         self.timeline = Timeline(self)
         self.overviews = OverviewLoader(self)
         self.overviews.ready.connect(self._on_overview)
@@ -238,6 +243,7 @@ class MainWindow(QMainWindow):
         self.player.levels.connect(self._on_levels)
         self.player.playing.connect(self._on_playing)
         self.player.failed.connect(self.notify)
+        self._decoded.connect(self._on_decoded)
         self.timeline.seek.connect(self.player.seek)
         self.timeline.changed.connect(self._sync_scroll)
         self.timeline.loop_changed.connect(self._on_loop)
@@ -930,14 +936,60 @@ class MainWindow(QMainWindow):
 
     def _load_player(self):
         paths = {t.name: t.path for t in self.tracks if t.path}
+        song = paths.get("original")
+        if song and not _libsndfile_reads(song):       # M4A, AAC...: play a decoded copy instead
+            if not song.exists():                      # gone: left out, as before
+                del paths["original"]
+            elif song in self._copy_file:
+                if self._copy_file[song]:
+                    paths["original"] = self._copy_file[song]
+                else:
+                    del paths["original"]
+            else:
+                del paths["original"]                  # the stems play while the copy is made
+                if song not in self._copy_dir:
+                    self._start_decode(song)
         if self._loaded == paths:
             return
         self._loaded = paths
-        try:        # the song may be in a format only ffmpeg reads, or gone
-            sf.info(str(self.tracks[0].path))
-        except Exception:
-            paths = {k: v for k, v in paths.items() if k != "original"}
+        self._at = 0.0                              # the player starts again at the top
         self.player.load(paths)
+        for src in [k for k in self._copy_dir if k != song]:     # copies nothing plays from now on
+            self._copy_dir.pop(src).cleanup()
+            self._copy_file.pop(src, None)
+
+    _decoded = Signal(object, object, object)   # song, decoded copy or None, its folder (from _start_decode)
+
+    def _start_decode(self, song: Path):
+        folder = tempfile.TemporaryDirectory(prefix="stemsplitter-", ignore_cleanup_errors=True)
+        self._copy_dir[song] = folder
+        out = Path(folder.name) / (song.stem + ".wav")
+
+        def work():     # decoding takes a while; the window stays responsive meanwhile
+            try:
+                data, sr = eng.load_audio(song)
+                sf.write(str(out), data.T, sr, subtype="FLOAT")
+                self._decoded.emit(song, out, folder)
+            except Exception:
+                if self._copy_dir.get(song) is folder:      # not removed while it was running
+                    logging.exception("Could not decode %s for playback", song)
+                self._decoded.emit(song, None, folder)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_decoded(self, song: Path, copy: Path | None, folder: tempfile.TemporaryDirectory):
+        if self._copy_dir.get(song) is not folder:
+            return                              # the song was dropped or its copy was made again
+        self._copy_file[song] = copy
+        if not copy:                            # failed: the stems keep playing as they were
+            return
+        if not any(t.name == "original" and t.path == song for t in self.tracks):
+            return                              # not on screen; _load_player uses the copy when it is
+        was_playing, at = self.player.is_playing, self._at
+        self._loaded = {}                       # reload with the copy, then pick up where it was
+        self._load_player()
+        self.player.seek(at)
+        if was_playing:
+            self.player.play()
 
     def _apply_mix(self):
         self.master_db.setText(show_db(self.master.db()))
@@ -952,6 +1004,7 @@ class MainWindow(QMainWindow):
 
     # -- playback ---------------------------------------------------------------------
     def _on_position(self, seconds: float):
+        self._at = seconds
         if self.shown:
             self.timeline.set_pos(seconds)
             self.time.show_time(seconds, self.timeline.length)
@@ -1079,9 +1132,19 @@ class MainWindow(QMainWindow):
             self.thread.wait(30000)     # the model stops at its next chunk
         self._keep_awake(False)
         self.player.close()
+        for folder in self._copy_dir.values():
+            folder.cleanup()
         self.overviews.close()
         self._save_settings()
         super().closeEvent(e)
+
+
+def _libsndfile_reads(path: Path) -> bool:
+    try:
+        sf.info(str(path))
+        return True
+    except Exception:
+        return False
 
 
 def _ensure_std_streams():

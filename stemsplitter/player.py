@@ -325,6 +325,9 @@ class Player(QObject):
     def toggle(self):
         (self._pause if self.is_playing else self._play).emit()
 
+    def play(self):
+        self._play.emit()
+
     def seek(self, seconds: float):
         self._seek.emit(seconds)
 
