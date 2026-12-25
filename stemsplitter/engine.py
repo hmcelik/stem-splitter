@@ -159,6 +159,11 @@ OUTPUT_FORMATS = {
     "WAV 16-bit": ("wav", "PCM_16"),
 }
 
+_AUDIO_EXTENSIONS = {
+    ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".aiff", ".aif", ".wma",
+    *(f".{e}" for e, _ in OUTPUT_FORMATS.values()),
+}
+
 
 @dataclass
 class Job:
@@ -264,10 +269,14 @@ def fit_length(x: np.ndarray, n: int) -> np.ndarray:
 
 def write_audio(path: Path, x: np.ndarray, sr: int, fmt: str) -> Path:
     ext, subtype = OUTPUT_FORMATS[fmt]
-    # Append the extension instead of Path.with_suffix(): song titles often contain dots
-    # ("Pt.2", "feat.") and with_suffix would cut the name off at the last dot.
-    if path.suffix.lower() != "." + ext:
-        path = path.parent / (path.name + "." + ext)
+    # Append instead of Path.with_suffix() for dotted titles ("Pt.2", "feat."), which
+    # with_suffix() would truncate; only replace a known audio extension that differs.
+    suffix = path.suffix.lower()
+    if suffix != "." + ext:
+        if suffix in _AUDIO_EXTENSIONS:
+            path = path.with_suffix("." + ext)
+        else:
+            path = path.parent / (path.name + "." + ext)
     data = x.T
     if subtype != "FLOAT":
         peak = float(np.max(np.abs(data))) if data.size else 0.0
