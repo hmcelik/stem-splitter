@@ -734,7 +734,14 @@ def _ensure_std_streams():
         sys.stdout = sys.stderr = None
     if sys.stdout is not None and sys.stderr is not None:
         return
-    log_path = eng.app_data_dir() / "app.log"
+    log_dir = eng.app_data_dir()
+    log_path = log_dir / "app.log"
+    prev_log_path = log_dir / "app.previous.log"
+    if log_path.exists():
+        try:
+            log_path.replace(prev_log_path)
+        except OSError:
+            pass
     f = open(log_path, "w", encoding="utf-8", errors="replace", buffering=1)
     if sys.stdout is None:
         sys.stdout = f

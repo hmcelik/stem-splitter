@@ -11,7 +11,7 @@ Use the [bug report form](https://github.com/hmcelik/stem-splitter/issues/new?te
 - Windows: `%LOCALAPPDATA%\StemSplitter\app.log`
 - Mac: `~/Library/Application Support/StemSplitter/app.log`
 
-The log starts over each time the app opens, so copy it before you restart.
+The log starts over each time the app opens, and the previous session's log is kept as `app.previous.log` in the same folder.
 
 ## Quick setup
 
