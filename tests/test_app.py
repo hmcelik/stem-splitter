@@ -337,3 +337,41 @@ def test_m4a_original_plays_as_a_decoded_copy(window, tmp_path):
     assert window.player._feeder.mixer.frames == pytest.approx(48000, rel=0.02)
     window.close()
     assert not copy.exists()           # the decoded copy is removed with the window
+
+
+def test_play_pressed_during_decode_keeps_playing_with_the_copy(monkeypatch, window, tmp_path):
+    import subprocess
+    import threading
+    from stemsplitter.widgets import Track
+    x = np.random.default_rng(3).uniform(-0.5, 0.5, (48000, 2)).astype(np.float32)
+    stem = tmp_path / "stem.wav"
+    sf.write(str(stem), x, 48000, subtype="FLOAT")
+    song = tmp_path / "song.m4a"
+    subprocess.run([eng.ensure_ffmpeg(), "-nostdin", "-loglevel", "error", "-y", "-i", str(stem),
+                    "-c:a", "aac", str(song)], check=True)
+
+    class FakeSink:                       # no sound card in CI: record that playback started
+        def reset(self):
+            pass
+    feeder = window.player._feeder
+    monkeypatch.setattr(feeder, "_start_sink", lambda: setattr(feeder, "sink", FakeSink()) or True)
+
+    gate = threading.Event()              # holds the decode until the test lets it finish
+    real_load = eng.load_audio
+    monkeypatch.setattr(eng, "load_audio", lambda path: (gate.wait(20), real_load(path))[1])
+    window._add_track(Track(window.timeline, "original", song))
+    window._add_track(Track(window.timeline, "vocals", stem))
+    window._load_player()
+    try:
+        window.player.toggle()            # the play button, while the copy is still decoding
+        wait_for(lambda: feeder.sink is not None)
+        gate.set()
+
+        def copy_loaded_and_playing():    # the reload starts playback only after the copy is open
+            m = feeder.mixer
+            return m is not None and "original" in m.files and feeder.sink is not None
+        wait_for(copy_loaded_and_playing)
+        wait_for(lambda: window.player.is_playing)
+    finally:
+        gate.set()
+        window.close()

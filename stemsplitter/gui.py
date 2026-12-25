@@ -961,7 +961,7 @@ class MainWindow(QMainWindow):
     _decoded = Signal(object, object, object)   # song, decoded copy or None, its folder (from _start_decode)
 
     def _start_decode(self, song: Path):
-        folder = tempfile.TemporaryDirectory(prefix="stemsplitter-")
+        folder = tempfile.TemporaryDirectory(prefix="stemsplitter-", ignore_cleanup_errors=True)
         self._copy_dir[song] = folder
         out = Path(folder.name) / (song.stem + ".wav")
 
