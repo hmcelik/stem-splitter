@@ -103,4 +103,4 @@ By contributing, you agree that your work is released under the [MIT License](LI
 
 ## Releases
 
-Releases are automatic. Bump `__version__` in `stemsplitter/__init__.py` (e.g. `0.2.0`) and push to `main`. `.github/workflows/release.yml` then packages `StemSplitter-v0.2.0-windows.zip`, builds and tests `StemSplitter-v0.2.0-macos-arm64.dmg`, and publishes the GitHub release with tag `v0.2.0`. Pushes that don't change the version don't create a release.
+Releases are automatic. Bump `__version__` in `stemsplitter/__init__.py` (e.g. `0.2.0`) in a pull request and merge it to `main`. `.github/workflows/release.yml` then packages `StemSplitter-v0.2.0-windows.zip`, builds and tests `StemSplitter-v0.2.0-macos-arm64.dmg`, and publishes the GitHub release with tag `v0.2.0`. Pushes that don't change the version don't create a release.
