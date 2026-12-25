@@ -136,12 +136,44 @@ def test_removing_a_song_during_a_run_keeps_the_right_one_active(window):
     assert window.song_title.text() == "b"
 
 
-def test_songs_with_the_same_name_get_their_own_folder(window):
+def test_songs_with_the_same_name_get_their_own_folder(window, tmp_path):
+    window.out_dir = tmp_path
     window.add_files([Path("x/Song.wav"), Path("y/song.mp3"), Path("z/other.wav")])
     for _ in range(2):                       # a second run reuses the folder
         for s in window.songs:
             window._assign_folder(s)
-    assert [s.out_name for s in window.songs] == ["Song", "song (2)", "other"]
+            s.folder.mkdir(exist_ok=True)
+            (s.folder / "stem.wav").touch()
+    assert [s.folder.name for s in window.songs] == ["Song", "song (2)", "other"]
+
+
+def test_stems_of_an_earlier_session_are_not_overwritten(window, tmp_path):
+    earlier, empty, elsewhere = tmp_path / "Song", tmp_path / "empty", tmp_path / "elsewhere"
+    for d in (earlier, empty, elsewhere / "Song"):
+        d.mkdir(parents=True)
+    (earlier / "Song - vocals.wav").touch()
+    (elsewhere / "Song" / "Song - vocals.wav").touch()
+    window.out_dir = tmp_path
+    window.add_files([Path("x/Song.wav"), Path("x/empty.wav")])
+    for s in window.songs:
+        window._assign_folder(s)
+    assert [s.folder.name for s in window.songs] == ["Song (2)", "empty"]
+    window.out_dir = elsewhere               # another output folder is checked as well
+    window._assign_folder(window.songs[0])
+    assert window.songs[0].folder == elsewhere / "Song (2)"
+
+
+def test_command_line_keeps_songs_with_the_same_name_apart(monkeypatch, song, tmp_path):
+    fake = FakeSeparator()
+    monkeypatch.setattr(eng.Engine, "_get_separator", lambda *a: fake)
+    other = tmp_path / "other" / "song.wav"
+    other.parent.mkdir()
+    sf.write(str(other), np.zeros((4800, 2), np.float32), 48000, subtype="FLOAT")
+    out = tmp_path / "out"
+    for _ in range(2):                       # the same command writes to the same folders again
+        assert eng.main([str(song), str(other), "-p", "vox2", "-o", str(out)]) == 0
+        assert sorted(d.name for d in out.iterdir()) == ["song", "song (2)"]
+    assert sf.info(str(out / "song" / "song - vocals.wav")).frames == 48000 * SECONDS
 
 
 @pytest.mark.parametrize("options", [

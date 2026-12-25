@@ -214,6 +214,14 @@ def expected_stems(job: Job) -> tuple[list[str], set[str]]:
     return names, full
 
 
+def folder_name(song: Path, in_use: Callable[[str], bool]) -> str:
+    """A name for the folder with this song's stems, numbered when the plain one is in use."""
+    name, n = song.stem, 2
+    while in_use(name):
+        name, n = f"{song.stem} ({n})", n + 1
+    return name
+
+
 # --------------------------------------------------------------------------------------
 # Audio helpers
 # --------------------------------------------------------------------------------------
@@ -700,8 +708,12 @@ def main(argv=None):
     eng = Engine()
     print("Device:", eng.device_info())
     failed: list[tuple[Path, Exception]] = []
+    used: set[str] = set()
     for inp in inputs:
-        out = (a.output or inp.parent / "stems") / inp.stem
+        # Songs in one run may share a name. A later run of the same command overwrites.
+        parent = a.output or inp.parent / "stems"
+        out = parent / folder_name(inp, lambda name: str(parent / name).lower() in used)
+        used.add(str(out).lower())
         job = Job(inp, out, a.preset, a.vocal_model, a.quality, a.format, a.residual,
                   split_vocals=a.split_vocals, dereverb=a.dereverb, split_drums=a.split_drums,
                   keep_full=not a.no_full, precision="fp16" if a.fp16 else "fp32")
