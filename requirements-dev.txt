@@ -1,0 +1,8 @@
+# Enough to run the interface and the fast tests, without PyTorch or the separation models.
+# To separate songs from source, use setup.bat or setup.sh instead.
+PySide6>=6.7
+soundfile>=0.12
+soxr>=0.4
+numpy
+imageio-ffmpeg
+pytest
