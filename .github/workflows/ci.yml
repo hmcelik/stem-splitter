@@ -12,6 +12,7 @@ permissions:
 jobs:
   macos:
     uses: ./.github/workflows/build-macos.yml
+    secrets: inherit
 
   windows:
     runs-on: windows-latest

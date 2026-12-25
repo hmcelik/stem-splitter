@@ -1,4 +1,5 @@
 # PyInstaller recipe for the Mac app. Run it through packaging/build_macos.sh.
+import os
 import sys
 from pathlib import Path
 
@@ -27,7 +28,10 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, exclude_binaries=True, name="Stem Splitter", console=False,
-          target_arch="arm64" if sys.platform == "darwin" else None)
+          target_arch="arm64" if sys.platform == "darwin" else None,
+          # Signs every library in the app, as notarization requires. Ad hoc when not set.
+          codesign_identity=os.environ.get("CODESIGN_IDENTITY") or None,
+          entitlements_file=str(ROOT / "packaging" / "entitlements.plist"))
 coll = COLLECT(exe, a.binaries, a.datas, name="Stem Splitter")
 app = BUNDLE(
     coll,

@@ -3,9 +3,10 @@
 #
 #     ./packaging/build_macos.sh
 #
-# By default the app is only signed ad hoc, so macOS asks the user to allow it once. With an Apple
-# Developer ID, set CODESIGN_IDENTITY="Developer ID Application: ..." and NOTARY_PROFILE=<name of a
-# `xcrun notarytool store-credentials` profile> to sign and notarize it instead.
+# By default the app is only signed ad hoc, so macOS asks the user to allow it once. To sign and
+# notarize it, set these first:
+#     CODESIGN_IDENTITY="Developer ID Application: Name (TEAMID)"
+#     NOTARY_PROFILE=<a profile saved with `xcrun notarytool store-credentials`>
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -33,13 +34,28 @@ DMG="dist/StemSplitter-v$VERSION-macos-arm64.dmg"
 "$VENV/bin/python" -m PyInstaller --noconfirm --clean --distpath dist --workpath build/pyinstaller \
     packaging/StemSplitter.spec
 
-if [ -n "${CODESIGN_IDENTITY:-}" ]; then
-    codesign --force --deep --options runtime --timestamp \
-        --entitlements packaging/entitlements.plist --sign "$CODESIGN_IDENTITY" "$APP"
-else
-    codesign --force --deep --sign - "$APP"
-fi
 codesign --verify --deep --strict "$APP"
+
+NOTARY=(--keychain-profile "${NOTARY_PROFILE:-}")
+[ -z "${NOTARY_KEYCHAIN:-}" ] || NOTARY+=(--keychain "$NOTARY_KEYCHAIN")
+notarize() {
+    local out
+    out=$(xcrun notarytool submit "$1" "${NOTARY[@]}" --wait 2>&1 | tee /dev/stderr)
+    if ! grep -q "status: Accepted" <<<"$out"; then
+        local id
+        id=$(sed -n 's/^ *id: //p' <<<"$out" | head -1)
+        [ -z "$id" ] || xcrun notarytool log "$id" "${NOTARY[@]}" >&2
+        exit 1
+    fi
+}
+
+if [ -n "${CODESIGN_IDENTITY:-}" ] && [ -n "${NOTARY_PROFILE:-}" ]; then
+    # Staple the app itself too, so it opens offline after it is copied out of the .dmg.
+    ditto -c -k --keepParent "$APP" build/notarize.zip
+    notarize build/notarize.zip
+    rm build/notarize.zip
+    xcrun stapler staple "$APP"
+fi
 
 STAGE=build/dmg
 rm -rf "$STAGE" "$DMG"
@@ -56,8 +72,9 @@ rm -rf "$STAGE"
 
 if [ -n "${CODESIGN_IDENTITY:-}" ] && [ -n "${NOTARY_PROFILE:-}" ]; then
     codesign --force --timestamp --sign "$CODESIGN_IDENTITY" "$DMG"
-    xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait
+    notarize "$DMG"
     xcrun stapler staple "$DMG"
+    spctl --assess --type execute --verbose "$APP"
 fi
 
 du -sh "$APP" "$DMG"

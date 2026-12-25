@@ -78,6 +78,7 @@ jobs:
     needs: version
     if: needs.version.outputs.exists == 'false'
     uses: ./.github/workflows/build-macos.yml
+    secrets: inherit
 
   publish:
     needs: [version, windows, macos]
