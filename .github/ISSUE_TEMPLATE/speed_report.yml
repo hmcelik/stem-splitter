@@ -1,0 +1,38 @@
+name: Speed report
+description: Tell others how fast it runs on your GPU or Mac
+title: "Speed: "
+labels: [documentation]
+body:
+  - type: input
+    id: hardware
+    attributes:
+      label: GPU and memory, or Mac model
+      placeholder: RTX 4070 12 GB / MacBook Air M2 16 GB
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Stem Splitter version
+      placeholder: v0.3.0
+    validations:
+      required: true
+  - type: input
+    id: settings
+    attributes:
+      label: Mode, quality, precision and extra splits
+      placeholder: 6 stems Maximum quality, Standard, FP16, no extra splits
+    validations:
+      required: true
+  - type: input
+    id: time
+    attributes:
+      label: Song length and total time
+      description: Please time a second run, so the model download isn't counted.
+      placeholder: 4:35 song, 6 minutes
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else?

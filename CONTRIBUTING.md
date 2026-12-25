@@ -1,48 +1,102 @@
 # Contributing
 
-Thanks for helping out! Bug reports, model suggestions and pull requests are all welcome.
+Thanks for helping out! Bug reports, timings, model suggestions and pull requests are all welcome.
+
+New here? Pick a [good first issue](https://github.com/hmcelik/stem-splitter/labels/good%20first%20issue) and leave a comment so nobody else starts on the same one. For a bigger change, open an issue first so we can agree on the approach before you put time into it.
 
 ## Reporting a bug
 
-Open an issue and include:
-- what you did, and what happened instead
-- the end of `%LOCALAPPDATA%\StemSplitter\app.log`, (on a Mac: `~/Library/Application Support/StemSplitter/app.log`)
-- your GPU and Windows version, or your Mac model and macOS version
+Use the [bug report form](https://github.com/hmcelik/stem-splitter/issues/new?template=bug_report.yml). The most useful part is the end of the app log:
 
-## Development setup
+- Windows: `%LOCALAPPDATA%\StemSplitter\app.log`
+- Mac: `~/Library/Application Support/StemSplitter/app.log`
 
-```bat
+The log starts over each time the app opens, so copy it before you restart.
+
+## Quick setup
+
+For work on the interface, the command line, audio handling or the docs. It needs Python 3.10 to 3.13 and skips PyTorch and the models. Everything works except separating a song.
+
+Mac or Linux:
+
+```sh
 git clone https://github.com/hmcelik/stem-splitter.git
 cd stem-splitter
-setup.bat
-.venv\Scripts\activate
+python3 -m venv .venv-dev
+source .venv-dev/bin/activate
+pip install -r requirements-dev.txt
+python -m pytest tests/test_app.py
 python app.py
 ```
 
-On a Mac, use `./setup.sh`, `source .venv/bin/activate` and `python app.py`.
-
-Run the tests before you open a pull request:
+If Qt reports a missing library on Ubuntu or Debian, install these:
 
 ```sh
-pip install pytest
-python -m pytest tests/test_app.py      # fast, no downloads
-python tests/smoke_test.py demucs4      # separates a clip, downloads a 0.3 GB model once
+sudo apt-get install libegl1 libgl1 libxkbcommon0 libdbus-1-3 libpulse0 libva2 libva-drm2 libva-x11-2 libxrandr2 libxrender1
 ```
 
-The engine can be tested without the GUI:
+On Windows, create the environment with `py -m venv .venv-dev` and activate it with `.venv-dev\Scripts\activate`. The other commands are the same.
 
-```bat
+The tests use a stand-in for the separation models and finish in seconds. The app shows `Device: unknown` in this setup, which is expected.
+
+## Full setup
+
+For work on the models or the separation itself. This installs PyTorch, which is a few GB on Windows with an NVIDIA GPU.
+
+| | Windows | Mac |
+|---|---|---|
+| Install | `setup.bat` | `./setup.sh` |
+| Activate | `.venv\Scripts\activate` | `source .venv/bin/activate` |
+| Start the app | `python app.py` | `python app.py` |
+
+Then try a real separation:
+
+```sh
+python tests/smoke_test.py demucs4      # short test clip, downloads a 0.3 GB model once
 python -m stemsplitter.engine some_song.wav -p sw6 -q Standard --residual file
 ```
 
-With `--residual file`, the leaf stems plus `residual` must sum back to the input exactly. Please keep that property when you change the pipeline.
+## How it works
 
-## Guidelines
+```mermaid
+flowchart LR
+    A[Song] --> B[Load as 32-bit float<br>and resample to 44.1 kHz]
+    B --> C[Main split<br>vocals, drums, bass...]
+    C --> D[Extra splits<br>lead/backing, reverb, drum kit]
+    D --> E[Back to the original<br>sample rate and level]
+    E --> F[Write stems<br>and leftover]
+```
 
-- Keep audio handling lossless: no normalisation, float32 internally, original sample rate on output.
-- New models go through `audio-separator`, by filename. Add them to `engine.py` (presets or extra splits) and document them in the README.
-- `audio-separator` is pinned. If you bump it, check that `_patch_audio_separator()` still works, since it relies on library internals.
-- Keep pull requests focused, one feature or fix each.
+The `Engine` class in `stemsplitter/engine.py` runs these steps. The models run through [audio-separator](https://github.com/nomadkaraoke/python-audio-separator), while Stem Splitter handles all reading and writing of audio itself, to keep it lossless.
+
+```
+app.py                    entry point (GUI, or the command line with --cli)
+stemsplitter/engine.py    separation pipeline, lossless audio I/O, command line
+stemsplitter/gui.py       PySide6 interface
+setup.bat / run.bat       installer and launcher (Windows)
+setup.sh / run.sh         the same for running from source on a Mac
+packaging/                Mac app and .dmg build
+tests/                    fast tests and end-to-end smoke test
+.github/workflows/        checks and release packaging
+```
+
+## Pull requests
+
+1. Fork the repository and create a branch.
+2. Make your change. Keep it to one feature or fix, and add a test when behavior changes.
+3. Run `python -m pytest tests/test_app.py`.
+4. Open the pull request and say what changed and how you tested it. Add a screenshot if it changes the interface.
+
+The checks run the fast tests first, then separate a clip on Windows and with the packaged Mac app. The Mac build takes a while, and checks on a first pull request wait until a maintainer starts them.
+
+A few rules keep the output trustworthy:
+
+- **Audio stays lossless.** No normalisation, float32 internally, original sample rate on output.
+- **Stems add up.** With `--residual file`, the final stems plus `residual` must sum back to the input. Stems that were split further, such as `vocals` next to `lead vocals`, are extra copies and don't count.
+- **New models go through `audio-separator`,** by filename. Add them to `engine.py` (presets or extra splits) and document them in the README, and check that their license allows it.
+- **`audio-separator` is pinned.** If you bump it, check that `_patch_audio_separator()` still works, since it relies on library internals.
+
+By contributing, you agree that your work is released under the [MIT License](LICENSE). Please be kind and patient with each other in issues and reviews.
 
 ## Releases
 

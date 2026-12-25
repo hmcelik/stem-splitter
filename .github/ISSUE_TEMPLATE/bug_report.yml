@@ -1,0 +1,41 @@
+name: Bug report
+description: Something doesn't work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Stem Splitter version
+      placeholder: v0.3.0
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options: [Mac, Windows, Linux]
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: System version and GPU, or Mac model
+      placeholder: Windows 11, RTX 3060 12 GB / macOS 15, MacBook Pro M1 Pro 16 GB
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: End of the app log
+      description: |
+        Windows: `%LOCALAPPDATA%\StemSplitter\app.log`
+        Mac: `~/Library/Application Support/StemSplitter/app.log`
+        The log starts over when the app opens, so copy it before you restart. It can contain file names and folder paths, so remove anything private.
+      render: text

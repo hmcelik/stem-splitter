@@ -1,8 +1,34 @@
-# Stem Splitter
+<p align="center">
+  <img src="packaging/icon.png" width="128" alt="Stem Splitter icon">
+</p>
 
-Free, open-source app for Mac and Windows that splits songs into stems for music production and remixing: vocals, drums, bass, guitar, piano, other. It can also split further into lead and backing vocals, a dry vocal and its reverb, and the drum kit (kick, snare, toms, hi-hat, ride, crash).
+<h1 align="center">Stem Splitter</h1>
 
-It uses state-of-the-art open separation models (BS-RoFormer, Mel-RoFormer, MDX23C, HTDemucs) and writes **lossless, gain-accurate stems**: 32-bit float at the song's own sample rate, no normalisation, and stems that sum back to the original mix.
+<p align="center">
+  Split any song into vocals, drums, bass, guitar, piano and more.<br>
+  Free, open source, and it runs on your own Mac or Windows PC.
+</p>
+
+<p align="center">
+  <a href="https://github.com/hmcelik/stem-splitter/releases/latest"><img src="https://img.shields.io/github/v/release/hmcelik/stem-splitter?label=release" alt="Latest release"></a>
+  <a href="https://github.com/hmcelik/stem-splitter/releases"><img src="https://img.shields.io/github/downloads/hmcelik/stem-splitter/total" alt="Downloads"></a>
+  <a href="https://github.com/hmcelik/stem-splitter/actions/workflows/ci.yml"><img src="https://github.com/hmcelik/stem-splitter/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/hmcelik/stem-splitter" alt="MIT license"></a>
+</p>
+
+<p align="center">
+  <a href="#download"><b>Download</b></a> ·
+  <a href="#separation-modes">Modes</a> ·
+  <a href="#speed-and-settings">Speed</a> ·
+  <a href="#troubleshooting">Troubleshooting</a> ·
+  <a href="#contributing">Contributing</a>
+</p>
+
+- **Up to 13 stems.** Six main stems, plus optional splits into lead and backing vocals, dry vocal and reverb, and the separate drums of the kit.
+- **Private.** Songs are processed on your computer and never uploaded. No account and no limits.
+- **Made for production.** Stems are lossless 32-bit float at the song's own sample rate and level, so with the leftover kept they add back up to the original mix.
+- **Strong open models.** BS-RoFormer, Mel-RoFormer, MDX23C and HTDemucs, with a choice of vocal model.
+- **Into your DAW.** Drag a finished stem straight from the app into your project.
 
 ## Download
 
@@ -74,7 +100,7 @@ Speed depends mostly on the GPU, and especially on its **graphics memory (VRAM)*
 | **Mode** | Maximum quality vs. BS-RoFormer SW | SW skips the separate vocal pass. |
 | **Extra splits** | on / off | Each one adds a pass. |
 
-Reference: an **RTX A1000 Laptop GPU (4 GB)** with an i7-13700H and 16 GB RAM processed a 4:35 song in *Maximum quality*, *Standard*, FP32, with all three extra splits, in about **24 minutes** (vocals 8:44, 6 stems 4:47, lead/backing 5:36, de-reverb 3:49, drum kit 1:12). On cards with 4–6 GB, use FP16. Measured FP16 numbers from users are welcome: open an issue with your GPU and timings.
+Reference: an **RTX A1000 Laptop GPU (4 GB)** with an i7-13700H and 16 GB RAM processed a 4:35 song in *Maximum quality*, *Standard*, FP32, with all three extra splits, in about **24 minutes** (vocals 8:44, 6 stems 4:47, lead/backing 5:36, de-reverb 3:49, drum kit 1:12). On cards with 4–6 GB, use FP16. Measured numbers from other GPUs and Macs are welcome in a [speed report](https://github.com/hmcelik/stem-splitter/issues/new?template=speed_report.yml).
 
 ## Run from source
 
@@ -114,19 +140,6 @@ On a Mac, the installed app has the same command line:
 "/Applications/Stem Splitter.app/Contents/MacOS/Stem Splitter" --cli ~/Music/song.flac -p max6 -o ~/Music/Stems
 ```
 
-### Project layout
-
-```
-app.py                    entry point (GUI)
-stemsplitter/engine.py    separation pipeline, lossless audio I/O, CLI
-stemsplitter/gui.py       PySide6 interface
-setup.bat / run.bat       installer and launcher (Windows)
-setup.sh / run.sh         the same for running from source on a Mac
-packaging/                Mac app and .dmg build
-tests/                    unit tests and end-to-end smoke test
-.github/workflows/        CI check and release packaging
-```
-
 ## Troubleshooting
 
 - **Mac: the split fails or gives odd results on the GPU:** start the app from Terminal with `STEMSPLITTER_DEVICE=cpu "/Applications/Stem Splitter.app/Contents/MacOS/Stem Splitter"` to use the CPU, and open an issue with your Mac model.
@@ -138,7 +151,13 @@ tests/                    unit tests and end-to-end smoke test
 
 ## Contributing
 
-Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Help is welcome, and you don't need a powerful GPU or a full install for most of it:
+
+- **Share your timings.** [Tell us how fast it runs](https://github.com/hmcelik/stem-splitter/issues/new?template=speed_report.yml) on your GPU or Mac.
+- **Report a bug or suggest a feature or model** in the [issues](https://github.com/hmcelik/stem-splitter/issues/new/choose).
+- **Write code.** The [good first issues](https://github.com/hmcelik/stem-splitter/labels/good%20first%20issue) are small and self-contained. The interface and the tests run without PyTorch or any model download, so [setup](CONTRIBUTING.md#quick-setup) takes a few minutes.
+
+If Stem Splitter is useful to you, a star helps other musicians find it.
 
 ## Credits and licenses
 
