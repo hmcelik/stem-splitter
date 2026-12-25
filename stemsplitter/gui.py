@@ -108,7 +108,7 @@ class SongEntry:
     started: float = 0.0
     job: eng.Job | None = None
     result: eng.Result | None = None
-    out_name: str = ""      # name of the song's folder inside the output folder
+    folder: Path | None = None      # where its stems go, chosen at the first split
 
     def set(self, state: str, status: str):
         self.state, self.status = state, status
@@ -663,14 +663,17 @@ class MainWindow(QMainWindow):
         self.queue.update(self.queue.model().index(i, 0))
 
     def _assign_folder(self, song: SongEntry):
-        """Give every song its own folder, also when two songs share a name (a.wav and a.mp3)."""
-        if song.out_name:
+        """Give every song its own folder, also when two songs share a name (a.wav and a.mp3)
+        or an earlier session left stems there."""
+        if song.folder and song.folder.parent == self.out_dir:
             return
-        taken = {s.out_name.lower() for s in self.songs}
-        name, n = song.path.stem, 2
-        while name.lower() in taken:
-            name, n = f"{song.path.stem} ({n})", n + 1
-        song.out_name = name
+        taken = {str(s.folder).lower() for s in self.songs if s.folder}
+        song.folder = self.out_dir / eng.folder_name(song.path, lambda name: (
+            str(self.out_dir / name).lower() in taken or self._has_files(self.out_dir / name)))
+
+    @staticmethod
+    def _has_files(folder: Path) -> bool:
+        return folder.exists() and (not folder.is_dir() or any(folder.iterdir()))
 
     # -- processing -----------------------------------------------------------------
     def _to_split(self) -> list[int]:
@@ -686,7 +689,7 @@ class MainWindow(QMainWindow):
         for i in todo:
             s = self.songs[i]
             self._assign_folder(s)
-            s.job = self._make_job(s.path, self.out_dir / s.out_name)
+            s.job = self._make_job(s.path, s.folder)
             s.set("waiting", "Waiting")
             s.progress = 0.0
         if self.worker:         # goes on after the songs that are being split now
