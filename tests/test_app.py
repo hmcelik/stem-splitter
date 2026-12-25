@@ -74,6 +74,18 @@ def test_cancel_stops_in_the_middle_of_a_model(monkeypatch, song, tmp_path):
     assert e.run(eng.Job(song, tmp_path / "out")).stems
 
 
+def test_command_line_continues_after_a_song_fails(monkeypatch, song, tmp_path, capsys):
+    monkeypatch.setattr(eng.Engine, "_get_separator", lambda *a: FakeSeparator())
+    bad = tmp_path / "in" / "bad.wav"
+    bad.write_text("not audio")
+    out = tmp_path / "out"
+    assert eng.main([str(bad), str(song), "-o", str(out)]) == 1
+    assert (out / "song" / "song - vocals.wav").exists()
+    err = capsys.readouterr().err
+    assert "1 of 2 songs failed" in err and "bad.wav" in err
+    assert eng.main([str(song), "-o", str(out)]) == 0
+
+
 @pytest.mark.parametrize("kind,gb,model,expected", [
     ("cuda", 8, eng.SW_6STEM, (True, False)),
     ("cuda", 8, eng.DEMUCS_FT, (False, True)),
