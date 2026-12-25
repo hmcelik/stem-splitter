@@ -31,6 +31,8 @@ VERSION=$("$VENV/bin/python" -c "import stemsplitter; print(stemsplitter.__versi
 APP="dist/Stem Splitter.app"
 DMG="dist/StemSplitter-v$VERSION-macos-arm64.dmg"
 
+"$VENV/bin/python" packaging/collect_licenses.py build/THIRD_PARTY_LICENSES.txt
+
 "$VENV/bin/python" -m PyInstaller --noconfirm --clean --distpath dist --workpath build/pyinstaller \
     packaging/StemSplitter.spec
 
@@ -62,6 +64,8 @@ rm -rf "$STAGE" "$DMG"
 mkdir -p "$STAGE"
 ditto "$APP" "$STAGE/Stem Splitter.app"
 ln -s /Applications "$STAGE/Applications"
+mkdir "$STAGE/Licenses"
+cp LICENSE build/THIRD_PARTY_LICENSES.txt "$STAGE/Licenses/"
 # hdiutil sometimes reports "Resource busy" while the system indexes the new files.
 for attempt in 1 2 3; do
     hdiutil create -volname "Stem Splitter" -srcfolder "$STAGE" -ov -format UDZO "$DMG" && break

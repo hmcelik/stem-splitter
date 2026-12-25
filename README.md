@@ -144,5 +144,6 @@ Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 - Code: [MIT License](LICENSE).
 - Separation runs on [python-audio-separator](https://github.com/nomadkaraoke/python-audio-separator) (MIT) and the [Ultimate Vocal Remover](https://github.com/Anjok07/ultimatevocalremovergui) model ecosystem.
+- The Mac app includes FFmpeg (GPL) as a separate program and Qt (LGPL). Their licenses, and those of the Python packages it contains, are in the `Licenses` folder of the .dmg.
 - **Model weights are not included in this repository.** They're downloaded at runtime from their authors' releases, and each model has its own license, set by its authors (viperx, jarredou, aufr33, becruily, frazer, unwa, anvuew, Gabox, the Demucs authors, and others). Check a model's license before using its output commercially.
 - Separating a song doesn't change who owns it. Only distribute stems of music you have the rights to.

@@ -13,7 +13,7 @@ datas = collect_data_files("audio_separator")          # model lists and checksu
 datas += collect_data_files("imageio_ffmpeg")          # the ffmpeg binary
 datas += copy_metadata("audio-separator") + copy_metadata("onnxruntime")
 datas += copy_metadata("imageio-ffmpeg")
-datas += [(str(ROOT / "LICENSE"), ".")]
+datas += [(str(ROOT / "LICENSE"), "."), (str(ROOT / "build" / "THIRD_PARTY_LICENSES.txt"), ".")]
 
 # audio-separator imports its model architectures by name at runtime.
 hiddenimports = collect_submodules("audio_separator.separator") + ["onnxruntime"]
