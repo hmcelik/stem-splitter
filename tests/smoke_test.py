@@ -2,7 +2,12 @@
 plus the residual null against the input. Downloads the model on first run.
 
     python tests/smoke_test.py [preset]        (default preset: demucs4 - fastest on CPU)
+    python tests/smoke_test.py demucs4 --app "dist/Stem Splitter.app/Contents/MacOS/Stem Splitter"
+
+With --app, the packaged app does the separation instead of the source code.
 """
+import argparse
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -27,26 +32,42 @@ def make_clip(path: Path, sr: int = 48000, seconds: float = 8.0):
 
 
 def main():
-    preset = sys.argv[1] if len(sys.argv) > 1 else "demucs4"
+    ap = argparse.ArgumentParser()
+    ap.add_argument("preset", nargs="?", default="demucs4")
+    ap.add_argument("--app")
+    ap.add_argument("--fp16", action="store_true")
+    args = ap.parse_args()
+    preset = args.preset
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
         src = td / "clip v1.2 (test).wav"          # dots in the name on purpose
         make_clip(src)
-        job = eng.Job(src, td / "out", preset=preset, quality="Standard", residual="file")
-        res = eng.Engine().run(job, lambda f, m: print(f"[{f * 100:5.1f}%] {m}", flush=True))
+        expected = set(eng.PRESETS[preset].stems) | {"residual"}
+        if args.app:
+            subprocess.run([args.app, "--cli", str(src), "-p", preset, "-q", "Standard",
+                            "--residual", "file", "-o", str(td / "out")]
+                           + ["--fp16"] * args.fp16, check=True)
+            folder = td / "out" / src.stem
+            stems = {p.stem.rsplit(" - ", 1)[1]: p for p in folder.iterdir()}
+        else:
+            job = eng.Job(src, td / "out", preset=preset, quality="Standard", residual="file",
+                          precision="fp16" if args.fp16 else "fp32")
+            stems = eng.Engine().run(job, lambda f, m: print(f"[{f * 100:5.1f}%] {m}", flush=True)).stems
 
         x, sr = sf.read(str(src), dtype="float32")
-        expected = set(eng.PRESETS[preset].stems) | {"residual"}
-        assert set(res.stems) == expected, f"stems {set(res.stems)} != {expected}"
+        assert set(stems) == expected, f"stems {set(stems)} != {expected}"
         total = 0
-        for name, p in res.stems.items():
+        for name, p in stems.items():
             assert p.exists() and p.name.endswith(f" - {name}.wav"), p
             y, ysr = sf.read(str(p), dtype="float32")
             assert ysr == sr and y.shape == x.shape, (name, ysr, y.shape)
             total = total + y
         err = float(np.max(np.abs(x - total)))
-        print(f"null test: max error {err:.2e}")
+        left = sf.read(str(stems["residual"]), dtype="float32")[0]
+        left_db = eng.db(float(np.sqrt(np.mean(left**2)))) - eng.db(float(np.sqrt(np.mean(x**2))))
+        print(f"null test: max error {err:.2e}, residual {left_db:.1f} dB")
         assert err < 1e-4, "stems + residual do not sum to the input"
+        assert left_db < -10, "the model left most of the song unassigned"
         print("SMOKE TEST PASSED")
 
 

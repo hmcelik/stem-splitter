@@ -9,10 +9,38 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      exists: ${{ steps.ver.outputs.exists }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version
+        id: ver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="v$(python3 -c "import stemsplitter; print(stemsplitter.__version__)")"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "$v" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match __version__ $v" >&2
+            exit 1
+          fi
+          if gh release view "$v" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            exists=true; echo "Release $v already exists - nothing to do."
+          else
+            exists=false; echo "Will release $v"
+          fi
+          echo "tag=$v" >> "$GITHUB_OUTPUT"
+          echo "exists=$exists" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: version
+    if: needs.version.outputs.exists == 'false'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -22,35 +50,16 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Read version
-        id: ver
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $v = "v" + (python -c "import stemsplitter; print(stemsplitter.__version__)").Trim()
-          if ("${{ github.ref_type }}" -eq "tag" -and "${{ github.ref_name }}" -ne $v) {
-            throw "Tag ${{ github.ref_name }} does not match __version__ $v"
-          }
-          gh release view $v --repo "${{ github.repository }}" *> $null
-          $exists = ($LASTEXITCODE -eq 0)
-          $global:LASTEXITCODE = 0
-          "tag=$v" >> $env:GITHUB_OUTPUT
-          "exists=$($exists.ToString().ToLower())" >> $env:GITHUB_OUTPUT
-          if ($exists) { "Release $v already exists - nothing to do." } else { "Will release $v" }
-
       - name: Import check
-        if: steps.ver.outputs.exists == 'false'
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
           python -c "import onnxruntime, audio_separator.separator; from stemsplitter import engine, gui; print('ok')"
 
       - name: Package
-        if: steps.ver.outputs.exists == 'false'
         shell: pwsh
         run: |
-          $name = "StemSplitter-${{ steps.ver.outputs.tag }}-windows"
+          $name = "StemSplitter-${{ needs.version.outputs.tag }}-windows"
           $dir = "dist/$name"
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
           Copy-Item app.py, requirements.txt, setup.bat, run.bat, run_debug.bat, README.md, LICENSE -Destination $dir
@@ -59,20 +68,55 @@ jobs:
           Compress-Archive -Path $dir -DestinationPath "dist/$name.zip"
           Get-ChildItem dist
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-zip
+          path: dist/*.zip
+          if-no-files-found: error
+
+  macos:
+    needs: version
+    if: needs.version.outputs.exists == 'false'
+    uses: ./.github/workflows/build-macos.yml
+    secrets: inherit
+
+  publish:
+    needs: [version, windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-zip
+          path: dist
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-dmg
+          path: dist
+
       - name: Publish release
-        if: steps.ver.outputs.exists == 'false'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.ver.outputs.tag }}
-          name: Stem Splitter ${{ steps.ver.outputs.tag }}
+          tag_name: ${{ needs.version.outputs.tag }}
+          name: Stem Splitter ${{ needs.version.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          files: dist/*.zip
+          files: |
+            dist/*.zip
+            dist/*.dmg
+          fail_on_unmatched_files: true
           generate_release_notes: true
           body: |
-            ## Download
+            ## Mac (Apple Silicon, macOS 14 or later)
 
-            1. Download **StemSplitter-${{ steps.ver.outputs.tag }}-windows.zip** below and extract it.
+            1. Download **StemSplitter-${{ needs.version.outputs.tag }}-macos-arm64.dmg** below, open it and drag **Stem Splitter** into **Applications**.
+            2. Open it, drop songs in and press **Split stems**. Each model downloads the first time it is used.
+
+            ## Windows 10/11 (64-bit)
+
+            1. Download **StemSplitter-${{ needs.version.outputs.tag }}-windows.zip** below and extract it.
             2. Double-click **run.bat**. The first start installs Python (if needed), PyTorch and the other packages, about 3-4 GB. This happens only once.
             3. Drop songs in and press **Split stems**. Each model downloads the first time it is used.
 
-            Windows 10/11 64-bit. An NVIDIA GPU is strongly recommended. See the README for details.
+            An NVIDIA GPU is strongly recommended on Windows. See the README for details.

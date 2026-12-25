@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import subprocess
 import sys
 import traceback
 from dataclasses import dataclass
@@ -42,6 +43,10 @@ def stem_color(name: str) -> str:
             return c
     return "#888"
 
+
+# Qt points are 1/96 inch on Windows but 1/72 inch on a Mac, so the same size needs more of them.
+PT = {"small": 11, "base": 13, "title": 14} if eng.IS_MAC else {"small": 9, "base": 10, "title": 11}
+
 STYLE = """
 QWidget { background: #17191d; color: #e6e8eb; font-size: 10pt; }
 QGroupBox { border: 1px solid #2c3036; border-radius: 6px; margin-top: 14px; padding: 8px; }
@@ -59,9 +64,14 @@ QProgressBar::chunk { background: #3d6ff0; border-radius: 4px; }
 QFrame#stemRow { background: #1e2125; border: 1px solid #2c3036; border-radius: 6px; }
 QFrame#stemRow:hover { border-color: #3d6ff0; }
 QLabel { background: transparent; }
+QCheckBox { background: transparent; }
+QCheckBox::indicator { width: 14px; height: 14px; border: 1px solid #5c636b; border-radius: 4px; background: #1e2125; }
+QCheckBox::indicator:hover { border-color: #3d6ff0; }
+QCheckBox::indicator:checked { background: #3d6ff0; border-color: #3d6ff0; }
+QCheckBox::indicator:disabled { border-color: #2c3036; }
 QLabel#muted { color: #8a929c; }
 QScrollArea > QWidget > QWidget { background: transparent; }
-"""
+""".replace("font-size: 10pt", f"font-size: {PT['base']}pt")
 
 
 # --------------------------------------------------------------------------------------
@@ -151,14 +161,14 @@ class StemRow(QFrame):
 
         title = QLabel(name[:1].upper() + name[1:])
         if full:
-            title.setText(title.text() + "   <span style='color:#8a929c;font-weight:normal;font-size:9pt'>"
-                          "full stem - also split into the stems below</span>")
-        f = QFont(); f.setPointSize(11); f.setBold(True)
+            title.setText(title.text() + "   <span style='color:#8a929c;font-weight:normal;font-size:%dpt'>"
+                          "full stem - also split into the stems below</span>" % PT["small"])
+        f = QFont(); f.setPointSize(PT["title"]); f.setBold(True)
         title.setFont(f)
         meta = QLabel(f"{info.samplerate/1000:g} kHz · {info.subtype_info} · peak {peak_db:+.1f} dBFS · RMS {rms_db:.1f} dBFS")
         meta.setObjectName("muted")
         if rms_db < -60 and not full:
-            title.setText(title.text() + "   <span style='color:#8a929c;font-weight:normal;font-size:9pt'>near-silent - probably not in this song</span>")
+            title.setText(title.text() + "   <span style='color:#8a929c;font-weight:normal;font-size:%dpt'>near-silent - probably not in this song</span>" % PT["small"])
 
         text = QVBoxLayout(); text.setSpacing(0)
         text.addWidget(title); text.addWidget(meta)
@@ -169,7 +179,7 @@ class StemRow(QFrame):
         save_btn = QPushButton("Save as…")
         save_btn.clicked.connect(self.save_as)
         show_btn = QPushButton("Show")
-        show_btn.clicked.connect(lambda: reveal_in_explorer(self.path))
+        show_btn.clicked.connect(lambda: reveal_in_folder(self.path))
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(8, 6, 8, 6)
@@ -221,10 +231,11 @@ class StemRow(QFrame):
         self._drag_start = None
 
 
-def reveal_in_explorer(path: Path):
+def reveal_in_folder(path: Path):
     if os.name == "nt":
-        import subprocess
         subprocess.Popen(["explorer", "/select,", str(path)])
+    elif eng.IS_MAC:
+        subprocess.Popen(["open", "-R", str(path)])
     else:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
 
@@ -238,6 +249,7 @@ class SongEntry:
     path: Path
     status: str = "Queued"
     result: eng.Result | None = None
+    out_name: str = ""      # name of the song's folder inside the output folder
 
 
 class DropList(QListWidget):
@@ -280,6 +292,7 @@ class MainWindow(QMainWindow):
         self.thread: QThread | None = None
         self.worker: Worker | None = None
         self.running_indices: list[int] = []
+        self._awake: subprocess.Popen | None = None
 
         self.player: QMediaPlayer | None = None     # created on first Play
         self.audio_out = None
@@ -323,9 +336,10 @@ class MainWindow(QMainWindow):
         for label, key in eng.PRECISIONS.items():
             self.precision_cb.addItem(label, key)
         self.precision_cb.setToolTip(
-            "FP16 runs the models in half precision on NVIDIA GPUs: roughly half the graphics "
-            "memory and usually much faster, with a difference that is very hard to hear.\n"
-            "Recommended for GPUs with 8 GB or less. Output files are 32-bit float either way.")
+            "FP16 runs the models in half precision on NVIDIA and Apple GPUs: roughly half the "
+            "memory and usually faster, with a difference that is very hard to hear.\n"
+            "Recommended for NVIDIA cards with 8 GB or less and Macs with 16 GB or less. "
+            "Output files are 32-bit float either way.")
 
         self.residual_cb = QComboBox()
         self.residual_cb.addItem("Discard", "none")
@@ -407,7 +421,7 @@ class MainWindow(QMainWindow):
 
         self.log_view = QPlainTextEdit(); self.log_view.setReadOnly(True)
         self.log_view.setMaximumBlockCount(3000)
-        f = QFont("Consolas"); f.setPointSize(9); self.log_view.setFont(f)
+        f = QFont("Menlo" if eng.IS_MAC else "Consolas"); f.setPointSize(PT["small"]); self.log_view.setFont(f)
 
         right_split = QSplitter(Qt.Vertical)
         stems_panel = QWidget(); sp = QVBoxLayout(stems_panel); sp.setContentsMargins(0, 0, 0, 0)
@@ -427,13 +441,12 @@ class MainWindow(QMainWindow):
         self._restore_combo(self.quality_cb, "quality")
         self._restore_combo(self.format_cb, "format")
         self._restore_combo(self.residual_cb, "residual", data=True)
-        vram = eng.Engine.cuda_vram_gb()
-        if vram <= 0:
+        if not eng.Engine.gpu()[0]:
             self.precision_cb.setCurrentIndex(self.precision_cb.findData("fp32"))
             self.precision_cb.setEnabled(False)
-            self.precision_cb.setToolTip("FP16 needs an NVIDIA GPU")
+            self.precision_cb.setToolTip("FP16 needs an NVIDIA or Apple GPU")
         elif self.settings.value("precision") is None:
-            self.precision_cb.setCurrentIndex(self.precision_cb.findData("fp16" if vram <= 8.5 else "fp32"))
+            self.precision_cb.setCurrentIndex(self.precision_cb.findData(eng.Engine.default_precision()))
         else:
             self._restore_combo(self.precision_cb, "precision", data=True)
         for key, chk in self._checks().items():
@@ -500,8 +513,13 @@ class MainWindow(QMainWindow):
         r = self.queue.currentRow()
         if r < 0 or r in self.running_indices:
             return
+        # takeItem() changes the selection, which must not look up songs in a half-updated list.
+        self.queue.blockSignals(True)
         self.queue.takeItem(r)
+        self.queue.blockSignals(False)
         del self.songs[r]
+        self.running_indices = [i - (i > r) for i in self.running_indices]
+        self.show_song(self.queue.currentRow())
 
     @staticmethod
     def _item_text(s: SongEntry) -> str:
@@ -509,6 +527,16 @@ class MainWindow(QMainWindow):
 
     def _refresh_item(self, i: int):
         self.queue.item(i).setText(self._item_text(self.songs[i]))
+
+    def _assign_folder(self, song: SongEntry):
+        """Give every song its own folder, also when two songs share a name (a.wav and a.mp3)."""
+        if song.out_name:
+            return
+        taken = {s.out_name.lower() for s in self.songs}
+        name, n = song.path.stem, 2
+        while name.lower() in taken:
+            name, n = f"{song.path.stem} ({n})", n + 1
+        song.out_name = name
 
     def pick_out_dir(self):
         d = QFileDialog.getExistingDirectory(self, "Output folder", str(self.out_dir))
@@ -530,9 +558,10 @@ class MainWindow(QMainWindow):
         jobs = []
         for i in todo:
             s = self.songs[i]
+            self._assign_folder(s)
             jobs.append(eng.Job(
                 input_path=s.path,
-                output_dir=self.out_dir / s.path.stem,
+                output_dir=self.out_dir / s.out_name,
                 preset=self.preset_cb.currentData(),
                 vocal_model=self.vocal_cb.currentData(),
                 quality=self.quality_cb.currentText(),
@@ -546,6 +575,7 @@ class MainWindow(QMainWindow):
             ))
             s.status = "Waiting…"; self._refresh_item(i)
         self.running_indices = todo
+        self._keep_awake(True)
 
         self.thread = QThread(self)
         self.worker = Worker(self.engine, jobs)
@@ -560,10 +590,19 @@ class MainWindow(QMainWindow):
         self.go_btn.setEnabled(False); self.cancel_btn.setEnabled(True)
         self.thread.start()
 
+    def _keep_awake(self, on: bool):
+        """Stop a Mac from going to sleep in the middle of a split."""
+        if on and eng.IS_MAC:
+            self._awake = subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())])
+        elif self._awake:
+            self._awake.terminate()
+            self._awake.wait()
+            self._awake = None
+
     def cancel(self):
         if self.worker:
             self.worker.stop()
-            self.status.setText("Cancelling after the current step…")
+            self.status.setText("Cancelling…")
 
     def _on_progress(self, j: int, frac: float, msg: str):
         i = self.running_indices[j]
@@ -591,7 +630,12 @@ class MainWindow(QMainWindow):
 
     def _on_all_done(self):
         self.go_btn.setEnabled(True); self.cancel_btn.setEnabled(False)
-        self.status.setText("Finished")
+        self._keep_awake(False)
+        failed = sum(self.songs[i].status.startswith("✗ ") and self.songs[i].status != "✗ Cancelled"
+                     for i in self.running_indices)
+        cancelled = any(self.songs[i].status == "✗ Cancelled" for i in self.running_indices)
+        self.status.setText("Cancelled" if cancelled else
+                            f"Finished - {failed} failed, see the log" if failed else "Finished")
         for i in self.running_indices:
             if self.songs[i].result is None and not self.songs[i].status.startswith("✗"):
                 self.songs[i].status = "Queued"; self._refresh_item(i)
@@ -675,14 +719,19 @@ class MainWindow(QMainWindow):
             self.worker.stop()
         if self.thread and self.thread.isRunning():
             self.thread.quit()
-            self.thread.wait(3000)
+            self.thread.wait(30000)     # the model stops at its next chunk
+        self._keep_awake(False)
         self._save_settings()
         super().closeEvent(e)
 
 
 def _ensure_std_streams():
     """Under pythonw.exe (no console) sys.stdout/stderr are None, and libraries that print
-    progress bars (tqdm during model downloads) crash. Send that output to a log file."""
+    progress bars (tqdm during model downloads) crash. Send that output to a log file.
+    The packaged Mac app has streams, but nobody sees them, so it logs to the file as well."""
+    bundled = getattr(sys, "frozen", False) and not (sys.stderr and sys.stderr.isatty())
+    if bundled:
+        sys.stdout = sys.stderr = None
     if sys.stdout is not None and sys.stderr is not None:
         return
     log_path = eng.app_data_dir() / "app.log"

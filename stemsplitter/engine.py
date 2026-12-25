@@ -19,6 +19,7 @@ import tempfile
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable
 
 import numpy as np
@@ -29,12 +30,21 @@ log = logging.getLogger("stemsplitter")
 
 MODEL_SR = 44100
 
+IS_MAC = sys.platform == "darwin"
+
+# Apple GPUs: let the rare operation Metal doesn't implement run on the CPU instead of failing.
+# Has to be set before PyTorch is imported.
+os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+
 # --------------------------------------------------------------------------------------
 # Paths
 # --------------------------------------------------------------------------------------
 
 def app_data_dir() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or os.path.join(Path.home(), ".local", "share")
+    if IS_MAC:
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = os.environ.get("LOCALAPPDATA") or os.path.join(Path.home(), ".local", "share")
     p = Path(base) / "StemSplitter"
     p.mkdir(parents=True, exist_ok=True)
     return p
@@ -55,8 +65,8 @@ def ensure_ffmpeg() -> str:
     try:
         import imageio_ffmpeg
     except ImportError as e:  # pragma: no cover
-        raise RuntimeError("ffmpeg not found. Install it (winget install Gyan.FFmpeg) "
-                           "or `pip install imageio-ffmpeg`.") from e
+        raise RuntimeError("ffmpeg not found. Install it or run "
+                           "`pip install imageio-ffmpeg`.") from e
     src = Path(imageio_ffmpeg.get_ffmpeg_exe())
     bin_dir = app_data_dir() / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -127,11 +137,11 @@ QUALITY = {
 PRECISIONS = {
     # label: key
     "Full (FP32)": "fp32",
-    "Fast (FP16, NVIDIA GPU)": "fp16",
+    "Fast (FP16)": "fp16",
 }
 
 # Models that are not RoFormers: native FP16 is not supported for them in audio-separator,
-# so in FP16 mode they run with mixed precision (autocast) instead.
+# so in FP16 mode they run with mixed precision (autocast) on NVIDIA GPUs, and in FP32 on Apple GPUs.
 NON_ROFORMER_MODELS = {DEMUCS_FT, DRUMSEP_MODEL}
 
 OUTPUT_FORMATS = {
@@ -152,7 +162,7 @@ class Job:
     output_format: str = "WAV 32-bit float"
     residual: str = "none"          # "none" | "file" | "other"  (what to do with mix - sum(stems))
     use_directml: bool = False
-    precision: str = "fp32"         # "fp32" | "fp16" (fp16 only applies on CUDA GPUs)
+    precision: str = "fp32"         # "fp32" | "fp16" (fp16 only applies on NVIDIA and Apple GPUs)
     # extra splits
     split_vocals: bool = False      # vocals -> lead vocals + backing vocals
     dereverb: bool = False          # lead vocals (or vocals) -> dry + reverb
@@ -240,20 +250,34 @@ def db(x: float) -> float:
 _patch_lock = threading.Lock()
 _patched = False
 _capture: dict[str, np.ndarray] = {}
+_on_chunk: Callable[[int, int], None] | None = None     # (chunks done, chunks in this loop)
+
+
+def _tracked(iterable, *_args, **_kwargs):
+    """Stands in for tqdm in the models' inference loops: reports every chunk to the running
+    engine, which updates the progress and can stop the model by raising Cancelled."""
+    items = list(iterable)
+    for i, item in enumerate(items):
+        if _on_chunk:
+            _on_chunk(i, len(items))
+        yield item
 
 
 def _patch_audio_separator() -> None:
-    """Disable the library's peak normalisation and capture stems in memory instead of
-    letting it write (it writes 16-bit via pydub by default)."""
+    """Disable the library's peak normalisation, capture stems in memory instead of letting it
+    write (it writes 16-bit via pydub by default), and follow its inference loops."""
     global _patched
     with _patch_lock:
         if _patched:
             return
         try:
             from audio_separator.separator.uvr_lib_v5 import spec_utils
+            from audio_separator.separator.uvr_lib_v5.demucs import apply as demucs_apply
+            from audio_separator.separator.architectures import mdxc_separator
             from audio_separator.separator.common_separator import CommonSeparator
         except ModuleNotFoundError as e:
-            raise RuntimeError(f"Missing Python package '{e.name}'. Run setup.bat again to "
+            setup = "setup.bat" if os.name == "nt" else "setup.sh"
+            raise RuntimeError(f"Missing Python package '{e.name}'. Run {setup} again to "
                                "install the updated requirements.") from e
 
         def _no_normalize(wave, max_peak=1.0, min_peak=None):
@@ -265,7 +289,17 @@ def _patch_audio_separator() -> None:
 
         spec_utils.normalize = _no_normalize
         CommonSeparator.final_process = _capture_final
+        mdxc_separator.tqdm = _tracked
+        demucs_apply.tqdm = SimpleNamespace(tqdm=_tracked)
         _patched = True
+
+
+def _mac_chip() -> str:
+    try:
+        return subprocess.run(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"],
+                              capture_output=True, text=True, timeout=5).stdout.strip() or "Apple Silicon"
+    except Exception:
+        return "Apple Silicon"
 
 
 class Engine:
@@ -277,25 +311,50 @@ class Engine:
         self._loaded_key = None
         self._log_cb = log_callback
         self._cancel = threading.Event()
+        self._report: Callable[[float], None] | None = None   # progress within the current pass
 
     # -- public ---------------------------------------------------------------------
     def cancel(self):
         self._cancel.set()
 
     @staticmethod
-    def device_info() -> str:
+    def gpu() -> tuple[str, float]:
+        """(kind, memory in GB) of the GPU the models will run on. Kind is "cuda", "mps"
+        (Apple Silicon; its memory is the Mac's shared memory) or "" when there is none.
+        STEMSPLITTER_DEVICE=cpu turns the GPU off."""
+        if os.environ.get("STEMSPLITTER_DEVICE", "").lower() == "cpu":
+            return "", 0.0
         try:
             import torch
             if torch.cuda.is_available():
-                name = torch.cuda.get_device_name(0)
-                vram = torch.cuda.get_device_properties(0).total_memory / 1024**3
-                return f"CUDA - {name} ({vram:.0f} GB)"
+                return "cuda", torch.cuda.get_device_properties(0).total_memory / 1024**3
+            if IS_MAC and torch.backends.mps.is_available():
+                return "mps", os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1024**3
+        except Exception:
+            pass
+        return "", 0.0
+
+    @classmethod
+    def default_precision(cls) -> str:
+        """FP16 where memory is tight: small NVIDIA cards and Macs with up to 16 GB."""
+        kind, gb = cls.gpu()
+        return "fp16" if (kind == "cuda" and gb <= 8.5) or (kind == "mps" and gb <= 16.5) else "fp32"
+
+    @classmethod
+    def device_info(cls) -> str:
+        try:
+            import torch
+            kind, gb = cls.gpu()
+            if kind == "cuda":
+                return f"CUDA - {torch.cuda.get_device_name(0)} ({gb:.0f} GB)"
+            if kind == "mps":
+                return f"Apple GPU - {_mac_chip()} ({gb:.0f} GB shared memory)"
             try:
                 import torch_directml  # noqa: F401
                 return "DirectML GPU"
             except ImportError:
                 pass
-            return "CPU (slow - an NVIDIA GPU is strongly recommended)"
+            return "CPU (slow)" if IS_MAC else "CPU (slow - an NVIDIA GPU is strongly recommended)"
         except Exception as e:  # pragma: no cover
             return f"unknown ({e})"
 
@@ -402,7 +461,23 @@ class Engine:
         self._check_cancel()
         self._pass += 1
         frac = 0.05 + 0.85 * (self._pass - 1) / max(self._n_passes, 1)
-        prog(frac, f"Pass {self._pass}/{self._n_passes} - {msg}")
+        text = f"Pass {self._pass}/{self._n_passes} - {msg}"
+        self._report = lambda done: prog(frac + 0.85 * done / max(self._n_passes, 1),
+                                         f"{text} - {done:.0%}")
+        prog(frac, text)
+
+    def _follow(self, loops: int):
+        """Chunk callback for one model run that consists of `loops` inference loops."""
+        loop = -1
+
+        def on_chunk(i: int, n: int):
+            nonlocal loop
+            self._check_cancel()
+            if i == 0:
+                loop += 1
+            if self._report:
+                self._report(min((loop + i / n) / loops, 1.0))
+        return on_chunk
 
     @staticmethod
     def _replace(layout, arrays, key, children: dict[str, np.ndarray], keep_full: bool):
@@ -452,30 +527,15 @@ class Engine:
 
         raise ValueError(preset.key)
 
-    @staticmethod
-    def cuda_vram_gb() -> float:
-        try:
-            import torch
-            if torch.cuda.is_available():
-                return torch.cuda.get_device_properties(0).total_memory / 1024**3
-        except Exception:
-            pass
-        return 0.0
-
-    @staticmethod
-    def _precision_flags(job: Job, model_file: str) -> tuple[bool, bool]:
+    @classmethod
+    def _precision_flags(cls, job: Job, model_file: str) -> tuple[bool, bool]:
         """(use_native_fp16, use_autocast) for this model."""
-        if job.precision != "fp16" or job.use_directml:
-            return False, False
-        try:
-            import torch
-            if not torch.cuda.is_available():
-                return False, False
-        except Exception:
+        kind = cls.gpu()[0]
+        if job.precision != "fp16" or job.use_directml or not kind:
             return False, False
         if model_file in NON_ROFORMER_MODELS:
-            return False, True       # mixed precision
-        return True, False           # RoFormer: whole model in FP16 (half the VRAM)
+            return False, kind == "cuda"     # mixed precision
+        return True, False                   # RoFormer: whole model in FP16 (half the memory)
 
     def _get_separator(self, job: Job, overlap: int, shifts: int, model_file: str):
         ensure_ffmpeg()
@@ -517,6 +577,8 @@ class Engine:
                 demucs_params={"segment_size": "Default", "shifts": shifts,
                                "overlap": 0.25, "segments_enabled": True},
             )
+            if not self.gpu()[0] and not job.use_directml:
+                self._sep.torch_device = self._sep.torch_device_cpu     # STEMSPLITTER_DEVICE=cpu
             self._sep_key = key
             self._loaded_key = None
         return self._sep
@@ -535,7 +597,13 @@ class Engine:
             tmp = Path(td) / "mix.wav"
             sf.write(str(tmp), mix44.T, MODEL_SR, subtype="FLOAT")
             _capture.clear()
-            sep.separate(str(tmp))
+            # HTDemucs FT is a bag of four models, each run once per shift.
+            global _on_chunk
+            _on_chunk = self._follow(4 * max(shifts, 1) if model_file == DEMUCS_FT else 1)
+            try:
+                sep.separate(str(tmp))
+            finally:
+                _on_chunk = None
             out = {k: v.T.astype(np.float32) for k, v in _capture.items()}
             _capture.clear()
 
@@ -559,6 +627,8 @@ class Engine:
             gc.collect()
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
+            elif torch.backends.mps.is_available():
+                torch.mps.empty_cache()
         except Exception:
             pass
 
@@ -586,7 +656,7 @@ def main(argv=None):
     ap.add_argument("--dereverb", action="store_true", help="dry + reverb vocal stems")
     ap.add_argument("--split-drums", action="store_true", help="kick, snare, toms, hi-hat, ride, crash")
     ap.add_argument("--no-full", action="store_true", help="don't also write the stems that were split")
-    ap.add_argument("--fp16", action="store_true", help="half precision on NVIDIA GPUs (faster, less VRAM)")
+    ap.add_argument("--fp16", action="store_true", help="half precision on NVIDIA and Apple GPUs (faster, less memory)")
     a = ap.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -602,7 +672,7 @@ def main(argv=None):
         job = Job(inp, out, a.preset, a.vocal_model, a.quality, a.format, a.residual,
                   split_vocals=a.split_vocals, dereverb=a.dereverb, split_drums=a.split_drums,
                   keep_full=not a.no_full, precision="fp16" if a.fp16 else "fp32")
-        res = eng.run(job, lambda f, m: print(f"[{f*100:5.1f}%] {m}"))
+        res = eng.run(job, lambda f, m: print(f"[{f*100:5.1f}%] {m}", flush=True))
         print(f"Residual (unassigned) energy: {res.residual_db:.1f} dB")
         for k, p in res.stems.items():
             tag = " (full, also split)" if k in res.full_stems else ""
