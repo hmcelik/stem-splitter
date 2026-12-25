@@ -313,3 +313,27 @@ def test_app_data_dir_on_a_mac(monkeypatch, tmp_path):
     monkeypatch.setattr(eng, "IS_MAC", True)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     assert eng.app_data_dir() == tmp_path / "Library" / "Application Support" / "StemSplitter"
+
+
+def test_m4a_original_plays_as_a_decoded_copy(window, tmp_path):
+    import subprocess
+    from stemsplitter.widgets import Track
+    x = np.random.default_rng(2).uniform(-0.5, 0.5, (48000, 2)).astype(np.float32)
+    stem = tmp_path / "stem.wav"
+    sf.write(str(stem), x, 48000, subtype="FLOAT")
+    song = tmp_path / "song.m4a"       # libsndfile can't read this; ffmpeg encodes and decodes it
+    subprocess.run([eng.ensure_ffmpeg(), "-nostdin", "-loglevel", "error", "-y", "-i", str(stem),
+                    "-c:a", "aac", str(song)], check=True)
+    window._add_track(Track(window.timeline, "original", song))
+    window._add_track(Track(window.timeline, "vocals", stem))
+    window._load_player()
+
+    def original_open():
+        m = window.player._feeder.mixer
+        return m is not None and "original" in m.files
+    wait_for(original_open)
+    copy = Path(window.player._feeder.mixer.files["original"].name)
+    assert copy.suffix == ".wav" and copy != song
+    assert window.player._feeder.mixer.frames == pytest.approx(48000, rel=0.02)
+    window.close()
+    assert not copy.exists()           # the decoded copy is removed with the window
