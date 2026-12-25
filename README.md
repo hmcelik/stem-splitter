@@ -30,7 +30,7 @@
 
 - **Up to 13 stems.** Six main stems, plus optional splits into lead and backing vocals, dry vocal and reverb, and the separate drums of the kit.
 - **Private.** Songs are processed on your computer and never uploaded. No account and no limits.
-- **Made for production.** Stems are lossless 32-bit float at the song's own sample rate and level, so with the leftover kept they add back up to the original mix.
+- **Made for production.** Stems are lossless 32-bit float at the song's own sample rate and level, so with the leftover kept they add back up to the mix being separated.
 - **Strong open models.** BS-RoFormer, Mel-RoFormer, MDX23C and HTDemucs, with a choice of vocal model.
 - **Listen before you export.** All stems play in sync, with mute, solo, levels, meters and a loop.
 - **Into your DAW.** Drag a finished stem straight from the app into your project.
@@ -93,7 +93,8 @@ With everything on you get up to 13 stems. **Also keep the full stems** writes t
 - **No normalisation.** Stems keep their real level relative to the song: faders at 0 dB rebuild the mix.
 - **Original sample rate.** The models run at 44.1 kHz; stems are resampled back with SoX VHQ.
 - **32-bit float by default.** No clipping, no dither.
-- **Leftover.** What the models don't assign to any stem can be discarded, saved as a `residual` stem, or added to `other`. With either of the last two, the stems null against the original exactly (tested to −150 dBFS).
+- **Leftover.** What the models don't assign to any stem can be discarded, saved as a `residual` stem, or added to `other`. With either of the last two, the stems null against the mix being separated (tested to −150 dBFS).
+- **Surround input.** Four-, six- and eight-channel files are downmixed assuming the usual quad, 5.1 and 7.1 channel order. Center and surround channels are mixed at −3 dB; LFE is omitted. Other multichannel layouts are not detected. Stems and leftover reconstruct the stereo downmix, not the original multichannel file.
 
 ## Speed and settings
 
