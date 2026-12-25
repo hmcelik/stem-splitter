@@ -24,10 +24,15 @@
   <a href="#contributing">Contributing</a>
 </p>
 
+<p align="center">
+  <img src="docs/window.png" width="900" alt="The Stem Splitter window: a song split into vocals, drums, bass, guitar, piano and other, each on its own track with waveform, level and meter">
+</p>
+
 - **Up to 13 stems.** Six main stems, plus optional splits into lead and backing vocals, dry vocal and reverb, and the separate drums of the kit.
 - **Private.** Songs are processed on your computer and never uploaded. No account and no limits.
 - **Made for production.** Stems are lossless 32-bit float at the song's own sample rate and level, so with the leftover kept they add back up to the original mix.
 - **Strong open models.** BS-RoFormer, Mel-RoFormer, MDX23C and HTDemucs, with a choice of vocal model.
+- **Listen before you export.** All stems play in sync, with mute, solo, levels, meters and a loop.
 - **Into your DAW.** Drag a finished stem straight from the app into your project.
 
 ## Download
@@ -57,7 +62,8 @@ The first start installs everything automatically: Python if it's missing, then 
 ## Features
 
 - Drag songs (WAV, FLAC, MP3, M4A, AIFF, OGG…) or whole folders into a queue.
-- Each stem gets **Play**, **Save as…** (WAV 32f / WAV 24 / FLAC 24), **Show**, or **drag the row straight into your DAW**.
+- **Listen to all stems together**, in sync on a timeline: mute, solo, a level fader and a meter per track, zoom, loop, and the original song to compare with.
+- **Drag a track's name straight into your DAW**, or right-click it for **Save as…** (WAV 32f / WAV 24 / FLAC 24).
 - Batch processing in the background with live progress, and settings remembered between sessions.
 - Command-line mode for scripting.
 
@@ -65,10 +71,10 @@ The first start installs everything automatically: Python if it's missing, then 
 
 | Mode | Models | Stems |
 |---|---|---|
-| **6 stems – Maximum quality** (default) | dedicated vocal RoFormer → BS-RoFormer SW on the instrumental | vocals, drums, bass, guitar, piano, other |
-| 6 stems – BS-RoFormer SW | BS-RoFormer SW (one pass, about 2× faster) | same six |
-| 4 stems – HTDemucs FT | Demucs v4 fine-tuned (lower VRAM) | vocals, drums, bass, other |
-| 2 stems – Vocals / Instrumental | vocal RoFormer | vocals, instrumental |
+| **6 stems, maximum** (default) | dedicated vocal RoFormer → BS-RoFormer SW on the instrumental | vocals, drums, bass, guitar, piano, other |
+| 6 stems, faster | BS-RoFormer SW (one pass, about 2× faster) | same six |
+| 4 stems, Demucs | Demucs v4 fine-tuned (lower VRAM) | vocals, drums, bass, other |
+| Vocals / instrumental | vocal RoFormer | vocals, instrumental |
 
 The vocal model is selectable: BS-RoFormer 1297, BS-RoFormer Resurrection, Mel-RoFormer becruily, or Mel-RoFormer FV4.
 
@@ -97,7 +103,7 @@ Speed depends mostly on the GPU, and especially on its **graphics memory (VRAM)*
 |---|---|---|
 | **Precision** | Full (FP32) / Fast (FP16) | FP16 uses about half the VRAM and is usually faster on NVIDIA and Apple GPUs, with a difference that's very hard to hear. Default for NVIDIA cards with ≤ 8 GB and Macs with ≤ 16 GB. |
 | **Quality** | Fast / Standard / High / Extreme | Overlap between processing windows: 2 / 4 / 8 / 16. Each step doubles the time. |
-| **Mode** | Maximum quality vs. BS-RoFormer SW | SW skips the separate vocal pass. |
+| **Mode** | *6 stems, maximum* or *6 stems, faster* | *Faster* skips the separate vocal pass. |
 | **Extra splits** | on / off | Each one adds a pass. |
 
 Reference: an **RTX A1000 Laptop GPU (4 GB)** with an i7-13700H and 16 GB RAM processed a 4:35 song in *Maximum quality*, *Standard*, FP32, with all three extra splits, in about **24 minutes** (vocals 8:44, 6 stems 4:47, lead/backing 5:36, de-reverb 3:49, drum kit 1:12). On cards with 4–6 GB, use FP16. Measured numbers from other GPUs and Macs are welcome in a [speed report](https://github.com/hmcelik/stem-splitter/issues/new?template=speed_report.yml).

@@ -72,7 +72,10 @@ The `Engine` class in `stemsplitter/engine.py` runs these steps. The models run 
 ```
 app.py                    entry point (GUI, or the command line with --cli)
 stemsplitter/engine.py    separation pipeline, lossless audio I/O, command line
-stemsplitter/gui.py       PySide6 interface
+stemsplitter/gui.py       main window (PySide6)
+stemsplitter/widgets.py   drawn parts: song list, timeline, tracks, faders, meters
+stemsplitter/player.py    plays the stems in sync
+stemsplitter/theme.py     colors, fonts, style sheet
 setup.bat / run.bat       installer and launcher (Windows)
 setup.sh / run.sh         the same for running from source on a Mac
 packaging/                Mac app and .dmg build
