@@ -76,6 +76,17 @@ jobs:
           screencapture -x dist/window.png || true
           cat ~/Library/Application\ Support/StemSplitter/app.log
 
+      # What a Mac checks after a download. A release without it would show a warning to every user.
+      - name: Check that macOS accepts the downloaded app
+        if: env.NOTARY_PROFILE != ''
+        run: |
+          xattr -w com.apple.quarantine "0081;00000000;Browser;" dist/*.dmg
+          spctl --assess --type open --context context:primary-signature --verbose=2 dist/*.dmg
+          xcrun stapler validate dist/*.dmg
+          spctl --assess --type execute --verbose=2 "/tmp/dmg/Stem Splitter.app"
+          xcrun stapler validate "/tmp/dmg/Stem Splitter.app"
+          xattr -d com.apple.quarantine dist/*.dmg
+
       - uses: actions/upload-artifact@v4
         with:
           name: macos-dmg
