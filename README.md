@@ -10,7 +10,19 @@ It uses state-of-the-art open separation models (BS-RoFormer, Mel-RoFormer, MDX2
 
 1. Download **`StemSplitter-vX.Y.Z-macos-arm64.dmg`** from the [latest release](https://github.com/hmcelik/stem-splitter/releases/latest).
 2. Open it and drag **Stem Splitter** into **Applications**.
-3. Open the app. The first time, macOS blocks it because it isn't notarized by Apple: go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
+3. Open the app. The first time, macOS says it can't verify it, because it isn't notarized by Apple. See below.
+
+**Opening it the first time** (needed only once)
+
+1. In the warning, click **Done**, not *Move to Trash*.
+2. Open **System Settings → Privacy & Security** and scroll down to **Security**.
+3. Next to the message about Stem Splitter, click **Open Anyway** and confirm.
+
+**İlk açılış** (yalnızca bir kez gerekir)
+
+1. Uyarıda **Bitti**'ye tıklayın, *Çöp Sepeti'ne Taşı*'ya değil.
+2. **Sistem Ayarları → Gizlilik ve Güvenlik**'i açın ve **Güvenlik** bölümüne inin.
+3. Stem Splitter ile ilgili mesajın yanındaki **Yine de Aç**'a tıklayın ve onaylayın.
 
 Everything is included, so there's nothing else to install. Separation runs on the Mac's own GPU. Each separation model downloads the first time it's used (0.2–0.9 GB each).
 
@@ -129,7 +141,7 @@ tests/                    unit tests and end-to-end smoke test
 
 ## Troubleshooting
 
-- **Mac: "Stem Splitter" Not Opened:** go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
+- **Mac: "Stem Splitter" Not Opened:** follow the [first-open steps](#mac). If **Open Anyway** isn't there, try to open the app again first: the button disappears after about an hour. Or run `xattr -dr com.apple.quarantine "/Applications/Stem Splitter.app"` in Terminal.
 - **Mac: the split fails or gives odd results on the GPU:** start the app from Terminal with `STEMSPLITTER_DEVICE=cpu "/Applications/Stem Splitter.app/Contents/MacOS/Stem Splitter"` to use the CPU, and open an issue with your Mac model.
 - **`Device: CPU` despite an NVIDIA GPU:** update the GPU driver and run `setup.bat` again.
 - **`No module named …`:** run `setup.bat` again. It only installs what's missing.

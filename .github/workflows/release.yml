@@ -110,7 +110,8 @@ jobs:
             ## Mac (Apple Silicon, macOS 14 or later)
 
             1. Download **StemSplitter-${{ needs.version.outputs.tag }}-macos-arm64.dmg** below, open it and drag **Stem Splitter** into **Applications**.
-            2. Open it. macOS blocks it the first time because the app is not notarized by Apple: go to **System Settings > Privacy & Security**, scroll down and click **Open Anyway**. This is needed only once.
+            2. Open it. The first time, macOS says it can't verify the app, because it is not notarized by Apple. Click **Done**, go to **System Settings > Privacy & Security**, scroll down to **Security** and click **Open Anyway**. This is needed only once.
+               *Türkçe:* **Bitti**'ye tıklayın, **Sistem Ayarları > Gizlilik ve Güvenlik**'i açın, **Güvenlik** bölümüne inin ve **Yine de Aç**'a tıklayın.
             3. Drop songs in and press **Split stems**. Each model downloads the first time it is used.
 
             ## Windows 10/11 (64-bit)
