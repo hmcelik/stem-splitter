@@ -667,16 +667,28 @@ def main(argv=None):
         inputs += [Path(h) for h in hits] if hits else [p]
     eng = Engine()
     print("Device:", eng.device_info())
+    failed: list[tuple[Path, Exception]] = []
     for inp in inputs:
         out = (a.output or inp.parent / "stems") / inp.stem
         job = Job(inp, out, a.preset, a.vocal_model, a.quality, a.format, a.residual,
                   split_vocals=a.split_vocals, dereverb=a.dereverb, split_drums=a.split_drums,
                   keep_full=not a.no_full, precision="fp16" if a.fp16 else "fp32")
-        res = eng.run(job, lambda f, m: print(f"[{f*100:5.1f}%] {m}", flush=True))
+        try:
+            res = eng.run(job, lambda f, m: print(f"[{f*100:5.1f}%] {m}", flush=True))
+        except Exception as e:      # one bad file shouldn't stop the songs after it
+            log.exception("Could not split %s", inp)
+            failed.append((inp, e))
+            continue
         print(f"Residual (unassigned) energy: {res.residual_db:.1f} dB")
         for k, p in res.stems.items():
             tag = " (full, also split)" if k in res.full_stems else ""
             print(f"  {k:22s} {p}{tag}")
+    if failed:
+        print(f"{len(failed)} of {len(inputs)} songs failed:", file=sys.stderr)
+        for inp, e in failed:
+            print(f"  {inp}: {e}", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
