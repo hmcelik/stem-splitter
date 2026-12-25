@@ -334,6 +334,35 @@ def test_write_audio_replaces_mismatched_extension(tmp_path):
     assert not (tmp_path / "song - vocals.FLAC.flac").exists()
 
 
+def test_save_as_asks_before_replacing_a_file_the_dialog_did_not_see(monkeypatch, window, tmp_path):
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    from stemsplitter.widgets import Track
+    stem = tmp_path / "stem.wav"
+    sf.write(str(stem), np.zeros((4800, 2), np.float32), 48000, subtype="FLOAT")
+    track = Track(window.timeline, "vocals", stem)
+    old = tmp_path / "vocals.flac"
+    name, answer, asked = "vocals.wav", QMessageBox.No, []
+    monkeypatch.setattr(QFileDialog, "getSaveFileName",
+                        lambda *a: (str(tmp_path / name), "FLAC 24-bit (*.flac)"))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: asked.append(a[2]) or answer)
+
+    for name in ("vocals.wav", "vocals"):       # both become vocals.flac
+        old.write_bytes(b"old")
+        window.save_stem(track)
+        assert old.read_bytes() == b"old"
+    assert len(asked) == 2 and "vocals.flac" in asked[0]
+
+    answer = QMessageBox.Yes
+    window.save_stem(track)
+    assert sf.info(str(old)).format == "FLAC"
+
+    name = "vocals.flac"                        # the dialog has asked about this one already
+    window.save_stem(track)
+    name = "new.wav"                            # nothing to replace
+    window.save_stem(track)
+    assert (tmp_path / "new.flac").exists() and len(asked) == 3
+
+
 def test_m4a_original_plays_as_a_decoded_copy(window, tmp_path):
     import subprocess
     from stemsplitter.widgets import Track

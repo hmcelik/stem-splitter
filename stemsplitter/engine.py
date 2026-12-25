@@ -267,16 +267,22 @@ def fit_length(x: np.ndarray, n: int) -> np.ndarray:
     return np.pad(x, ((0, 0), (0, n - x.shape[1])))
 
 
-def write_audio(path: Path, x: np.ndarray, sr: int, fmt: str) -> Path:
-    ext, subtype = OUTPUT_FORMATS[fmt]
+def output_path(path: Path, fmt: str) -> Path:
+    """The path with the extension of the format: what write_audio() will write."""
+    ext = "." + OUTPUT_FORMATS[fmt][0]
     # Append instead of Path.with_suffix() for dotted titles ("Pt.2", "feat."), which
     # with_suffix() would truncate; only replace a known audio extension that differs.
     suffix = path.suffix.lower()
-    if suffix != "." + ext:
-        if suffix in _AUDIO_EXTENSIONS:
-            path = path.with_suffix("." + ext)
-        else:
-            path = path.parent / (path.name + "." + ext)
+    if suffix == ext:
+        return path
+    if suffix in _AUDIO_EXTENSIONS:
+        return path.with_suffix(ext)
+    return path.parent / (path.name + ext)
+
+
+def write_audio(path: Path, x: np.ndarray, sr: int, fmt: str) -> Path:
+    ext, subtype = OUTPUT_FORMATS[fmt]
+    path = output_path(path, fmt)
     data = x.T
     if subtype != "FLOAT":
         peak = float(np.max(np.abs(data))) if data.size else 0.0

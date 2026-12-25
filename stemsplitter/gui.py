@@ -1060,12 +1060,20 @@ class MainWindow(QMainWindow):
             return
         dest = Path(dest)
         self.settings.setValue("last_save_dir", str(dest.parent))
+        fmt = None if chosen.startswith("Same") else chosen.split(" (")[0]
+        if fmt:
+            # The dialog only asked about the name as it was typed, not with the right extension.
+            typed, dest = dest, eng.output_path(dest, fmt)
+            if dest != typed and dest.exists() and QMessageBox.question(
+                    self, "Replace the file?", f"{dest.name} already exists. Do you want to replace it?",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                return
         try:
-            if chosen.startswith("Same"):
-                shutil.copy2(t.path, dest)
-            else:
+            if fmt:
                 data, sr = sf.read(str(t.path), dtype="float32", always_2d=True)
-                dest = eng.write_audio(dest, data.T, sr, chosen.split(" (")[0])
+                eng.write_audio(dest, data.T, sr, fmt)
+            else:
+                shutil.copy2(t.path, dest)
             self.notify(f"Saved {dest.name}")
         except Exception as e:
             QMessageBox.critical(self, "The stem wasn't saved", str(e))
