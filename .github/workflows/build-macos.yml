@@ -24,16 +24,18 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/Library/Application Support/StemSplitter/models
-          key: models-macos-htdemucs_ft
+          key: models-macos-htdemucs_ft-bs_roformer_sw
 
       # Runs from the mounted .dmg with a bare PATH, like an app started from Finder.
       - name: Smoke test the packaged app (separation + null test)
         run: |
           mkdir -p /tmp/dmg
           hdiutil attach dist/*.dmg -nobrowse -mountpoint /tmp/dmg
-          env -i HOME="$HOME" TMPDIR="$TMPDIR" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
-            "$PWD/build/venv/bin/python" tests/smoke_test.py demucs4 \
-            --app "/tmp/dmg/Stem Splitter.app/Contents/MacOS/Stem Splitter"
+          for args in "demucs4" "sw6 --fp16"; do
+            env -i HOME="$HOME" TMPDIR="$TMPDIR" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+              "$PWD/build/venv/bin/python" tests/smoke_test.py $args \
+              --app "/tmp/dmg/Stem Splitter.app/Contents/MacOS/Stem Splitter"
+          done
 
       - name: Check that the window opens
         run: |

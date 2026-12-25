@@ -35,6 +35,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("preset", nargs="?", default="demucs4")
     ap.add_argument("--app")
+    ap.add_argument("--fp16", action="store_true")
     args = ap.parse_args()
     preset = args.preset
     with tempfile.TemporaryDirectory() as td:
@@ -44,11 +45,13 @@ def main():
         expected = set(eng.PRESETS[preset].stems) | {"residual"}
         if args.app:
             subprocess.run([args.app, "--cli", str(src), "-p", preset, "-q", "Standard",
-                            "--residual", "file", "-o", str(td / "out")], check=True)
+                            "--residual", "file", "-o", str(td / "out")]
+                           + ["--fp16"] * args.fp16, check=True)
             folder = td / "out" / src.stem
             stems = {p.stem.rsplit(" - ", 1)[1]: p for p in folder.iterdir()}
         else:
-            job = eng.Job(src, td / "out", preset=preset, quality="Standard", residual="file")
+            job = eng.Job(src, td / "out", preset=preset, quality="Standard", residual="file",
+                          precision="fp16" if args.fp16 else "fp32")
             stems = eng.Engine().run(job, lambda f, m: print(f"[{f * 100:5.1f}%] {m}", flush=True)).stems
 
         x, sr = sf.read(str(src), dtype="float32")
@@ -60,8 +63,11 @@ def main():
             assert ysr == sr and y.shape == x.shape, (name, ysr, y.shape)
             total = total + y
         err = float(np.max(np.abs(x - total)))
-        print(f"null test: max error {err:.2e}")
+        left = sf.read(str(stems["residual"]), dtype="float32")[0]
+        left_db = eng.db(float(np.sqrt(np.mean(left**2)))) - eng.db(float(np.sqrt(np.mean(x**2))))
+        print(f"null test: max error {err:.2e}, residual {left_db:.1f} dB")
         assert err < 1e-4, "stems + residual do not sum to the input"
+        assert left_db < -10, "the model left most of the song unassigned"
         print("SMOKE TEST PASSED")
 
 
