@@ -1065,7 +1065,7 @@ class MainWindow(QMainWindow):
                 shutil.copy2(t.path, dest)
             else:
                 data, sr = sf.read(str(t.path), dtype="float32", always_2d=True)
-                eng.write_audio(dest, data.T, sr, chosen.split(" (")[0])
+                dest = eng.write_audio(dest, data.T, sr, chosen.split(" (")[0])
             self.notify(f"Saved {dest.name}")
         except Exception as e:
             QMessageBox.critical(self, "The stem wasn't saved", str(e))

@@ -315,6 +315,25 @@ def test_app_data_dir_on_a_mac(monkeypatch, tmp_path):
     assert eng.app_data_dir() == tmp_path / "Library" / "Application Support" / "StemSplitter"
 
 
+def test_write_audio_replaces_mismatched_extension(tmp_path):
+    x = np.zeros((2, 4800), np.float32)
+
+    out = eng.write_audio(tmp_path / "song - vocals.wav", x, 48000, "FLAC 24-bit")
+    assert out == tmp_path / "song - vocals.flac" and out.exists()
+    assert not (tmp_path / "song - vocals.wav.flac").exists()
+
+    out = eng.write_audio(tmp_path / "track - vocals.mp3", x, 48000, "FLAC 24-bit")
+    assert out == tmp_path / "track - vocals.flac" and out.exists()
+    assert not (tmp_path / "track - vocals.mp3.flac").exists()
+
+    out = eng.write_audio(tmp_path / "Song Pt.2", x, 48000, "FLAC 24-bit")
+    assert out == tmp_path / "Song Pt.2.flac" and out.exists()
+
+    out = eng.write_audio(tmp_path / "song - vocals.FLAC", x, 48000, "FLAC 24-bit")
+    assert out == tmp_path / "song - vocals.FLAC" and out.exists()
+    assert not (tmp_path / "song - vocals.FLAC.flac").exists()
+
+
 def test_m4a_original_plays_as_a_decoded_copy(window, tmp_path):
     import subprocess
     from stemsplitter.widgets import Track
