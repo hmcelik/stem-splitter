@@ -21,7 +21,9 @@
   <a href="#separation-modes">Modes</a> ·
   <a href="#speed-and-settings">Speed</a> ·
   <a href="#troubleshooting">Troubleshooting</a> ·
-  <a href="#contributing">Contributing</a>
+  <a href="#contributing">Contributing</a> ·
+  <a href="https://github.com/hmcelik/stem-splitter/wiki">Wiki</a> ·
+  <a href="https://github.com/hmcelik/stem-splitter/discussions">Discussions</a>
 </p>
 
 <p align="center">
@@ -149,6 +151,8 @@ On a Mac, the installed app has the same command line:
 
 ## Troubleshooting
 
+The [wiki](https://github.com/hmcelik/stem-splitter/wiki) has a full guide and more answers. Still stuck? Ask in [Discussions](https://github.com/hmcelik/stem-splitter/discussions).
+
 - **Mac: the split fails or gives odd results on the GPU:** start the app from Terminal with `STEMSPLITTER_DEVICE=cpu "/Applications/Stem Splitter.app/Contents/MacOS/Stem Splitter"` to use the CPU, and open an issue with your Mac model.
 - **`Device: CPU` despite an NVIDIA GPU:** update the GPU driver and run `setup.bat` again.
 - **`No module named …`:** run `setup.bat` again. It only installs what's missing.
@@ -160,6 +164,7 @@ On a Mac, the installed app has the same command line:
 
 Help is welcome, and you don't need a powerful GPU or a full install for most of it:
 
+- **Ask or share.** Questions, ideas and things you made with your stems go in [Discussions](https://github.com/hmcelik/stem-splitter/discussions).
 - **Share your timings.** [Tell us how fast it runs](https://github.com/hmcelik/stem-splitter/issues/new?template=speed_report.yml) on your GPU or Mac.
 - **Report a bug or suggest a feature or model** in the [issues](https://github.com/hmcelik/stem-splitter/issues/new/choose).
 - **Write code.** The [good first issues](https://github.com/hmcelik/stem-splitter/labels/good%20first%20issue) are small and self-contained. The interface and the tests run without PyTorch or any model download, so [setup](CONTRIBUTING.md#quick-setup) takes a few minutes.
