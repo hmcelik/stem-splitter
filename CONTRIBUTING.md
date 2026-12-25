@@ -29,6 +29,12 @@ python -m pytest tests/test_app.py
 python app.py
 ```
 
+If Qt reports a missing library on Ubuntu or Debian, install these:
+
+```sh
+sudo apt-get install libegl1 libgl1 libxkbcommon0 libdbus-1-3 libpulse0 libva2 libva-drm2 libva-x11-2 libxrandr2 libxrender1
+```
+
 On Windows, create the environment with `py -m venv .venv-dev` and activate it with `.venv-dev\Scripts\activate`. The other commands are the same.
 
 The tests use a stand-in for the separation models and finish in seconds. The app shows `Device: unknown` in this setup, which is expected.
