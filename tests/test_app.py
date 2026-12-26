@@ -388,7 +388,7 @@ def test_save_as_tells_when_the_stem_was_clipped(monkeypatch, window, tmp_path):
 
 
 def test_finished_split_tells_when_stems_were_clipped(window, song):
-    window.add_files([str(song)])
+    window.add_files([song])
     window.running_indices = [0]
     res = eng.Result(clipped=["vocals", "drums"], residual_db=-40.0)
     window._on_done(0, res)
