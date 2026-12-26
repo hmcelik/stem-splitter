@@ -203,6 +203,34 @@ def test_stems_of_an_earlier_session_are_not_overwritten(window, tmp_path):
     assert window.songs[0].folder == elsewhere / "Song (2)"
 
 
+def test_cli_album(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    album = tmp_path / "Album [live]"
+    album.mkdir()
+    for name in ("02.FLAC", "01.wav", "cover.png"):
+        (album / name).touch()
+    (album / "bonus.mp3").mkdir()
+    (album / "bonus.mp3" / "hidden.wav").touch()
+    seen = []
+
+    def record(self, job, progress):
+        seen.append(job.input_path.name)
+        return SimpleNamespace(residual_db=0, stems={})
+
+    monkeypatch.setattr(eng.Engine, "run", record)
+    assert eng.main([str(album)]) == 0
+    assert seen == ["01.wav", "02.FLAC"]
+
+
+def test_cli_empty_album(tmp_path, capsys):
+    (tmp_path / "cover.png").touch()
+    with pytest.raises(SystemExit) as exit_info:
+        eng.main([str(tmp_path)])
+    assert exit_info.value.code == 2
+    assert "No audio files found" in capsys.readouterr().err
+
+
 def test_command_line_keeps_songs_with_the_same_name_apart(monkeypatch, song, tmp_path):
     fake = FakeSeparator()
     monkeypatch.setattr(eng.Engine, "_get_separator", lambda *a: fake)

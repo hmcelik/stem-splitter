@@ -24,7 +24,7 @@ from .theme import (
     WARNING, font, mix, stem_color,
 )
 
-AUDIO_EXT = {".wav", ".flac", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".aif", ".aiff", ".wma", ".alac"}
+AUDIO_EXT = eng.AUDIO_EXT
 SHOW_IN_FOLDER = "Show in Finder" if eng.IS_MAC else "Show in folder"
 
 
