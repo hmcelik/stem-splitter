@@ -27,7 +27,9 @@
 </p>
 
 <p align="center">
-  <img src="docs/window.png" width="900" alt="The Stem Splitter window: a song split into vocals, drums, bass, guitar, piano and other, each on its own track with waveform, level and meter">
+  <img src="docs/demo.gif" width="900" alt="Stem Splitter in use: a song is dropped into the window and split into vocals, drums, bass, guitar, piano and other. Then the vocals are soloed, muted for an instrumental, and the drums are dragged out to a DAW.">
+  <br>
+  <sub>Song in the demo: "The Dreamers" by <a href="https://www.joshwoodward.com/">Josh Woodward</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></sub>
 </p>
 
 - **Up to 13 stems.** Six main stems, plus optional splits into lead and backing vocals, dry vocal and reverb, and the separate drums of the kit.
