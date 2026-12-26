@@ -1132,6 +1132,13 @@ class MainWindow(QMainWindow):
         e.acceptProposedAction()
 
     def closeEvent(self, e):
+        if self.worker and QMessageBox.question(
+                self, "Stop splitting and quit?",
+                "Closing the window stops the current split and cancels queued songs. Quit anyway?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            e.ignore()
+            return
+        # The worker may have finished while the question was open.
         if self.worker:
             self._cancelled = True
             self.worker.stop()

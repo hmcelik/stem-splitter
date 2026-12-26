@@ -161,6 +161,30 @@ def window(monkeypatch, tmp_path):
     w.close()
 
 
+def test_close_during_split_can_be_declined(window, monkeypatch):
+    from unittest.mock import Mock
+    from PySide6.QtGui import QCloseEvent
+    from PySide6.QtWidgets import QMessageBox
+
+    worker = Mock()
+    window.worker = worker
+    window.running_indices = [0, 1]
+    answer = QMessageBox.No
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: answer)
+    try:
+        event = QCloseEvent()
+        window.closeEvent(event)
+        assert not event.isAccepted()
+        assert not window._cancelled and window.running_indices == [0, 1]
+        worker.stop.assert_not_called()
+        answer = QMessageBox.Yes
+        window.closeEvent(event)
+        assert event.isAccepted()
+        worker.stop.assert_called_once()
+    finally:
+        window.worker = None
+
+
 def test_removing_a_song_during_a_run_keeps_the_right_one_active(window):
     window.add_files([Path("a.wav"), Path("b.wav"), Path("c.wav")])
     window.running_indices = [1, 2]
