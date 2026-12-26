@@ -102,6 +102,8 @@ With everything on you get up to 13 stems. **Also keep the full stems** writes t
 
 ## Speed and settings
 
+The window remembers its size, position and maximized state between sessions.
+
 Speed depends mostly on the GPU, and especially on its **graphics memory (VRAM)**. When a model doesn't fit, Windows spills it into system RAM, which is many times slower. On a Mac the GPU shares the Mac's memory, so close other big apps if you have 8 or 16 GB.
 
 | Setting | Options | Effect |
