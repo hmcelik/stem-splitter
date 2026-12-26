@@ -711,8 +711,11 @@ class Engine:
 
 def main(argv=None):
     import argparse
+    from . import __version__
+
     ap = argparse.ArgumentParser(description="Split a song into stems")
     ap.add_argument("inputs", nargs="+", type=Path)
+    ap.add_argument("--version", action="version", version=__version__)
     ap.add_argument("-o", "--output", type=Path, default=None)
     ap.add_argument("-p", "--preset", choices=list(PRESETS), default="max6")
     ap.add_argument("-q", "--quality", choices=list(QUALITY), default="High")

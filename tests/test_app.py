@@ -115,6 +115,15 @@ def test_cancel_stops_in_the_middle_of_a_model(monkeypatch, song, tmp_path):
     assert e.run(eng.Job(song, tmp_path / "out")).stems
 
 
+def test_cli_version_without_inputs(capsys):
+    from stemsplitter import __version__
+
+    with pytest.raises(SystemExit) as exit_info:
+        eng.main(["--version"])
+    assert exit_info.value.code == 0
+    assert capsys.readouterr().out.strip() == __version__
+
+
 def test_command_line_continues_after_a_song_fails(monkeypatch, song, tmp_path, capsys):
     monkeypatch.setattr(eng.Engine, "_get_separator", lambda *a: FakeSeparator())
     bad = tmp_path / "in" / "bad.wav"
