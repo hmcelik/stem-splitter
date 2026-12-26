@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import soundfile as sf
-from PySide6.QtCore import QObject, QSettings, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QByteArray, QObject, QSettings, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QFontMetrics, QIcon, QKeySequence, QPainter
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
@@ -528,6 +528,10 @@ class MainWindow(QMainWindow):
     # -- settings -------------------------------------------------------------------
     def _restore_settings(self):
         s = self.settings
+        geometry = s.value("window_geometry")
+        if isinstance(geometry, QByteArray):
+            # Qt also moves windows from disconnected screens back into view.
+            self.restoreGeometry(geometry)
         self._restore_combo(self.preset_cb, "preset", data=True)
         self._restore_combo(self.vocal_cb, "vocal_model", data=True)
         self._restore_combo(self.quality_cb, "quality")
@@ -558,6 +562,7 @@ class MainWindow(QMainWindow):
 
     def _save_settings(self):
         s = self.settings
+        s.setValue("window_geometry", self.saveGeometry())
         s.setValue("preset", self.preset_cb.currentData())
         s.setValue("vocal_model", self.vocal_cb.currentData())
         s.setValue("quality", self.quality_cb.currentText())

@@ -187,6 +187,28 @@ def test_songs_with_the_same_name_get_their_own_folder(window, tmp_path):
     assert [s.folder.name for s in window.songs] == ["Song", "song (2)", "other"]
 
 
+def test_window_restores_geometry_and_maximized_state(window):
+    from PySide6.QtCore import Qt
+
+    window.settings.remove("window_geometry")
+    original = window.size()
+    window._restore_settings()
+    assert window.size() == original
+    window.resize(1100, 700)
+    window.move(20, 30)
+    window._save_settings()
+    window.resize(1250, 780)
+    window._restore_settings()
+    # Qt may shrink the window on a small offscreen display.
+    assert window.width() <= 1100 and window.height() <= 700
+    assert window.screen().availableGeometry().intersects(window.frameGeometry())
+    window.setWindowState(Qt.WindowMaximized)
+    window._save_settings()
+    window.setWindowState(Qt.WindowNoState)
+    window._restore_settings()
+    assert window.isMaximized()
+
+
 def test_stems_of_an_earlier_session_are_not_overwritten(window, tmp_path):
     earlier, empty, elsewhere = tmp_path / "Song", tmp_path / "empty", tmp_path / "elsewhere"
     for d in (earlier, empty, elsewhere / "Song"):
