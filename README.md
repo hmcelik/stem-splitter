@@ -107,6 +107,8 @@ Speed depends mostly on the GPU, and especially on its **graphics memory (VRAM)*
 | **Mode** | *6 stems, maximum* or *6 stems, faster* | *Faster* skips the separate vocal pass. |
 | **Extra splits** | on / off | Each one adds a pass. |
 
+Closing the window during a batch asks for confirmation. Choose **No** to keep the current split and queued songs running.
+
 Reference: an **RTX A1000 Laptop GPU (4 GB)** with an i7-13700H and 16 GB RAM processed a 4:35 song in *Maximum quality*, *Standard*, FP32, with all three extra splits, in about **24 minutes** (vocals 8:44, 6 stems 4:47, lead/backing 5:36, de-reverb 3:49, drum kit 1:12). On cards with 4–6 GB, use FP16. Measured numbers from other GPUs and Macs are welcome in a [speed report](https://github.com/hmcelik/stem-splitter/issues/new?template=speed_report.yml).
 
 ## Run from source
