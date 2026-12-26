@@ -189,7 +189,7 @@ class Result:
     full_stems: set[str] = field(default_factory=set)   # names in `stems` that were split further
     sample_rate: int = 0
     residual_db: float = float("nan")  # how far the sum of stems is from the original
-    clipped: list[str] = field(default_factory=list)   # level of (mix - sum of stems) relative to mix, dB
+    clipped: list[str] = field(default_factory=list)   # stems clipped by the chosen format
 
 
 class Cancelled(Exception):
@@ -521,7 +521,7 @@ class Engine:
                 s = s.mean(axis=0, keepdims=True)
             if will_clip(s, job.output_format):
                 result.clipped.append(name)
-            out = write_audio(job.output_dir / f"{base}-{name}", s, sr, job.output_format)
+            out = write_audio(job.output_dir / f"{base} - {name}", s, sr, job.output_format)
             result.stems[name] = out
             if kind == "full":
                 result.full_stems.add(name)
