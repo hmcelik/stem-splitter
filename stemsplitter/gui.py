@@ -780,6 +780,10 @@ class MainWindow(QMainWindow):
         s.set("done", "")
         self._refresh_item(i)
         self.log_view.appendPlainText(f"{s.path.name}: leftover {res.residual_db:.0f} dB relative to the song")
+        if res.clipped:
+            warning = eng.clipping_warning(res.clipped)
+            self.log_view.appendPlainText(warning)
+            self.notify(warning)
         self._finished(i)
 
     def _on_failed(self, j: int, err: str):
@@ -1074,7 +1078,10 @@ class MainWindow(QMainWindow):
                 eng.write_audio(dest, data.T, sr, fmt)
             else:
                 shutil.copy2(t.path, dest)
-            self.notify(f"Saved {dest.name}")
+            message = f"Saved {dest.name}"
+            if fmt and eng.will_clip(data.T, fmt):
+                message += f". {eng.clipping_warning([t.name])}"
+            self.notify(message)
         except Exception as e:
             QMessageBox.critical(self, "The stem wasn't saved", str(e))
 
