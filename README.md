@@ -63,7 +63,7 @@ The first start installs everything automatically: Python if it's missing, then 
 
 - Drag songs (WAV, FLAC, MP3, M4A, AIFF, OGG…) or whole folders into a queue.
 - **Listen to all stems together**, in sync on a timeline: mute, solo, a level fader and a meter per track, zoom, loop, and the original song to compare with.
-- **Drag a track's name straight into your DAW**, or right-click it for **Save as…** (WAV 32f / WAV 24 / FLAC 24).
+- **Drag a track's name straight into your DAW**, or right-click it for **Save as…** (WAV 32f / WAV 24 / FLAC 24). Copying all stems asks once before replacing any files.
 - Batch processing in the background with live progress, and settings remembered between sessions.
 - Command-line mode for scripting.
 

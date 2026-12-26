@@ -1089,9 +1089,17 @@ class MainWindow(QMainWindow):
         d = QFileDialog.getExistingDirectory(self, "Copy all stems to", str(self.out_dir))
         if not d:
             return
+        copies = [(p, Path(d) / p.name) for p in s.result.stems.values()]
+        conflicts = sum(dest.exists() for _, dest in copies)
+        if conflicts:
+            noun = "file" if conflicts == 1 else "files"
+            if QMessageBox.question(
+                    self, "Copy all stems", f"Replace {conflicts} existing {noun} in this folder?",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                return
         try:
-            for p in s.result.stems.values():
-                shutil.copy2(p, Path(d) / p.name)
+            for source, dest in copies:
+                shutil.copy2(source, dest)
         except (OSError, shutil.SameFileError) as e:
             QMessageBox.critical(self, "The stems weren't exported", str(e))
             return
