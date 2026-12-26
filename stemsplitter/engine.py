@@ -717,7 +717,9 @@ def main(argv=None):
     ap.add_argument("-p", "--preset", choices=list(PRESETS), default="max6")
     ap.add_argument("-q", "--quality", choices=list(QUALITY), default="High")
     ap.add_argument("-f", "--format", choices=list(OUTPUT_FORMATS), default="WAV 32-bit float")
-    ap.add_argument("--vocal-model", default=DEFAULT_VOCAL_MODEL)
+    models = "; ".join(f"{name} ({description})" for name, description in VOCAL_MODELS.items())
+    ap.add_argument("--vocal-model", default=DEFAULT_VOCAL_MODEL,
+                    help=f"Model filename (default: %(default)s). Known models: {models}")
     ap.add_argument("--residual", choices=["none", "file", "other"], default="none")
     ap.add_argument("--split-vocals", action="store_true", help="lead / backing vocals")
     ap.add_argument("--dereverb", action="store_true", help="dry + reverb vocal stems")

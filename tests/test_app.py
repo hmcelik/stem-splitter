@@ -103,6 +103,26 @@ def test_downmix_keeps_channel_levels_and_residual(monkeypatch, tmp_path, weight
     np.testing.assert_allclose(sum(stems.values()), expected, atol=1e-5)
 
 
+def test_vocal_model_help_and_custom_filename(monkeypatch, capsys, tmp_path):
+    with pytest.raises(SystemExit) as exit_info:
+        eng.main(["--help"])
+    assert exit_info.value.code == 0
+    help_text = "".join(capsys.readouterr().out.split())
+    assert f"default:{eng.DEFAULT_VOCAL_MODEL}" in help_text
+    for filename, description in eng.VOCAL_MODELS.items():
+        assert filename in help_text
+        assert "".join(description.split()) in help_text
+
+    from types import SimpleNamespace
+
+    def check_model(self, job, progress):
+        assert job.vocal_model == "custom.ckpt"
+        return SimpleNamespace(residual_db=0, stems={})
+
+    monkeypatch.setattr(eng.Engine, "run", check_model)
+    assert eng.main([str(tmp_path / "song.wav"), "--vocal-model", "custom.ckpt"]) == 0
+
+
 def test_cancel_stops_in_the_middle_of_a_model(monkeypatch, song, tmp_path):
     fake = FakeSeparator()
     e = make_engine(monkeypatch, fake)
