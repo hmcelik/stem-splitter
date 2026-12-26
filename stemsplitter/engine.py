@@ -188,7 +188,8 @@ class Result:
     stems: dict[str, Path] = field(default_factory=dict)
     full_stems: set[str] = field(default_factory=set)   # names in `stems` that were split further
     sample_rate: int = 0
-    residual_db: float = float("nan")   # level of (mix - sum of stems) relative to mix, dB
+    residual_db: float = float("nan")  # how far the sum of stems is from the original
+    clipped: list[str] = field(default_factory=list)   # level of (mix - sum of stems) relative to mix, dB
 
 
 class Cancelled(Exception):
@@ -278,6 +279,19 @@ def output_path(path: Path, fmt: str) -> Path:
     if suffix in _AUDIO_EXTENSIONS:
         return path.with_suffix(ext)
     return path.parent / (path.name + ext)
+
+
+def will_clip(x: np.ndarray, fmt: str) -> bool:
+    """True when writing x in fmt would clip samples above full scale."""
+    _, subtype = OUTPUT_FORMATS[fmt]
+    return subtype != "FLOAT" and x.size > 0 and float(np.max(np.abs(x))) > 1.0
+
+
+def clipping_warning(names: list[str]) -> str:
+    return (
+        f"Clipped in the saved format: {', '.join(names)}. "
+        "Use WAV 32-bit float to keep the full level."
+    )
 
 
 def write_audio(path: Path, x: np.ndarray, sr: int, fmt: str) -> Path:
@@ -505,7 +519,9 @@ class Engine:
             s = native[name]
             if orig_channels == 1:
                 s = s.mean(axis=0, keepdims=True)
-            out = write_audio(job.output_dir / f"{base} - {name}", s, sr, job.output_format)
+            if will_clip(s, job.output_format):
+                result.clipped.append(name)
+            out = write_audio(job.output_dir / f"{base}-{name}", s, sr, job.output_format)
             result.stems[name] = out
             if kind == "full":
                 result.full_stems.add(name)
@@ -754,6 +770,8 @@ def main(argv=None):
         for k, p in res.stems.items():
             tag = " (full, also split)" if k in res.full_stems else ""
             print(f"  {k:22s} {p}{tag}")
+        if res.clipped:
+            print(clipping_warning(res.clipped))
     if failed:
         print(f"{len(failed)} of {len(inputs)} songs failed:", file=sys.stderr)
         for inp, e in failed:
