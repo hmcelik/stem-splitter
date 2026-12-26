@@ -363,6 +363,32 @@ def test_save_as_asks_before_replacing_a_file_the_dialog_did_not_see(monkeypatch
     assert (tmp_path / "new.flac").exists() and len(asked) == 3
 
 
+def test_export_all_checks_every_conflict_before_copying(window, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+    dest = tmp_path / "export"
+    dest.mkdir()
+    stems = {name: tmp_path / name for name in ("one.wav", "two.wav", "three.wav")}
+    for path in stems.values():
+        path.write_bytes(b"new")
+    for name in ("two.wav", "three.wav"):
+        (dest / name).write_bytes(b"old")
+    window.shown = SimpleNamespace(result=SimpleNamespace(stems=stems))
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(dest))
+    prompts = []
+    answer = QMessageBox.No
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: prompts.append(args[2]) or answer)
+    window.export_all()
+    assert len(prompts) == 1 and "2" in prompts[0]
+    assert not (dest / "one.wav").exists()
+    assert all(path.read_bytes() == b"old" for path in dest.iterdir())
+    answer = QMessageBox.Yes
+    window.export_all()
+    assert len(prompts) == 2
+    assert all((dest / name).read_bytes() == b"new" for name in stems)
+
+
 def test_m4a_original_plays_as_a_decoded_copy(window, tmp_path):
     import subprocess
     from stemsplitter.widgets import Track
