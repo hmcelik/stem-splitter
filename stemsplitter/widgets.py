@@ -55,16 +55,24 @@ def reveal_in_folder(path: Path):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.parent)))
 
 
-def audio_paths(mime: QMimeData) -> list[Path]:
-    """The audio files in a drop. Folders give the audio files directly inside them."""
+def audio_paths(mime: QMimeData) -> tuple[list[Path], int]:
+    """Expand one folder level and count dropped items with no usable audio."""
     paths = []
-    for u in mime.urls():
-        p = Path(u.toLocalFile())
-        if p.is_dir():
-            paths += [q for q in sorted(p.iterdir()) if q.suffix.lower() in AUDIO_EXT]
-        elif p.suffix.lower() in AUDIO_EXT:
-            paths.append(p)
-    return paths
+    skipped = 0
+    for url in mime.urls():
+        if not url.isLocalFile():
+            skipped += 1
+            continue
+        path = Path(url.toLocalFile())
+        try:
+            candidates = sorted(path.iterdir()) if path.is_dir() else [path]
+            audio = [p for p in candidates if p.suffix.lower() in AUDIO_EXT and p.is_file()]
+        except OSError:
+            audio = []
+        if not audio:
+            skipped += 1
+        paths.extend(audio)
+    return paths, skipped
 
 
 # --------------------------------------------------------------------------------------
