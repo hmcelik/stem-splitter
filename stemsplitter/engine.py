@@ -159,6 +159,8 @@ OUTPUT_FORMATS = {
     "WAV 16-bit": ("wav", "PCM_16"),
 }
 
+AUDIO_EXT = {".wav", ".flac", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".aif", ".aiff", ".wma", ".alac"}
+
 _AUDIO_EXTENSIONS = {
     ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".aiff", ".aif", ".wma",
     *(f".{e}" for e, _ in OUTPUT_FORMATS.values()),
@@ -712,7 +714,7 @@ class Engine:
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(description="Split a song into stems")
-    ap.add_argument("inputs", nargs="+", type=Path)
+    ap.add_argument("inputs", nargs="+", type=Path, help="audio files or folders of audio files")
     ap.add_argument("-o", "--output", type=Path, default=None)
     ap.add_argument("-p", "--preset", choices=list(PRESETS), default="max6")
     ap.add_argument("-q", "--quality", choices=list(QUALITY), default="High")
@@ -730,8 +732,18 @@ def main(argv=None):
     import glob
     inputs: list[Path] = []
     for p in a.inputs:   # cmd.exe does not expand wildcards
-        hits = sorted(glob.glob(str(p)))
-        inputs += [Path(h) for h in hits] if hits else [p]
+        hits = [] if p.exists() else sorted(glob.glob(str(p)))
+        for path in map(Path, hits or [p]):
+            if not path.is_dir():
+                inputs.append(path)
+                continue
+            try:
+                songs = sorted(q for q in path.iterdir() if q.is_file() and q.suffix.lower() in AUDIO_EXT)
+            except OSError as exc:
+                ap.error(str(exc))
+            if not songs:
+                ap.error(f"No audio files found in {path}")
+            inputs.extend(songs)
     eng = Engine()
     print("Device:", eng.device_info())
     failed: list[tuple[Path, Exception]] = []
