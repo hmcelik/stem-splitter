@@ -90,7 +90,7 @@ tests/                    fast tests and end-to-end smoke test
 3. Run `python -m pytest tests/test_app.py`.
 4. Open the pull request and say what changed and how you tested it. Add a screenshot if it changes the interface.
 
-The checks run the fast tests first, then separate a clip on Windows and with the packaged Mac app. The Mac build takes a while, and checks on a first pull request wait until a maintainer starts them.
+The checks run the fast tests first, then separate a clip on Windows and with the packaged Mac app. The Mac build takes a while, and checks on a first pull request wait until a maintainer starts them. Changes that only touch Markdown files, `docs/` or the issue forms skip all of this.
 
 A few rules keep the output trustworthy:
 
