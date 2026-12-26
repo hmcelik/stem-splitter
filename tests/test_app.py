@@ -176,6 +176,34 @@ def test_removing_a_song_during_a_run_keeps_the_right_one_active(window):
     assert window.song_title.text() == "b"
 
 
+def test_drop_reports_empty_and_partial_results(window, tmp_path):
+    from unittest.mock import Mock
+    from PySide6.QtCore import QMimeData, QUrl
+
+    folder = tmp_path / "empty"
+    folder.mkdir()
+    note = tmp_path / "notes.txt"
+    note.touch()
+    song = tmp_path / "demo.wav"
+    sf.write(str(song), np.zeros(4800, np.float32), 48000)
+
+    def drop(*paths):
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(p)) for p in paths])
+        event = Mock()
+        event.mimeData.return_value = mime
+        window.dropEvent(event)
+        event.acceptProposedAction.assert_called_once()
+
+    drop(folder, note)
+    assert not window.songs and "No audio files" in window.notice.text()
+    drop(song, note, folder)
+    assert [s.path for s in window.songs] == [song]
+    assert "2 skipped" in window.notice.text()
+    drop(song)
+    assert len(window.songs) == 1 and "1 skipped" in window.notice.text()
+
+
 def test_songs_with_the_same_name_get_their_own_folder(window, tmp_path):
     window.out_dir = tmp_path
     window.add_files([Path("x/Song.wav"), Path("y/song.mp3"), Path("z/other.wav")])
