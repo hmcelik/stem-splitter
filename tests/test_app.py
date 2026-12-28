@@ -702,6 +702,54 @@ def test_cancelling_a_second_split_keeps_the_first_stems(monkeypatch, window, so
     assert all(t.path for t in window.tracks)
 
 
+def test_windows_stays_awake_only_during_a_split(monkeypatch, window, song, tmp_path):
+    import ctypes
+    import threading
+    from types import SimpleNamespace
+    calls = []
+
+    def set_state(flags):
+        calls.append((flags, threading.current_thread()))
+    monkeypatch.setattr(eng, "IS_WINDOWS", True)
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(
+        kernel32=SimpleNamespace(SetThreadExecutionState=set_state)), raising=False)
+    fake = FakeSeparator()
+    monkeypatch.setattr(window.engine, "_get_separator", lambda *a: fake)
+    window._set_out_dir(tmp_path / "stems")
+    window.add_files([song])
+    awake, normal = 0x80000001, 0x80000000
+
+    def split(state):
+        calls.clear()
+        window.start()
+        assert [c[0] for c in calls] == [awake]
+        wait_for(lambda: window.worker is None)
+        assert window.songs[0].state == state
+        assert [c[0] for c in calls] == [awake, normal]
+        assert {c[1] for c in calls} == {threading.main_thread()}    # Windows keeps it per thread
+
+    def fail():
+        raise RuntimeError("broken")
+    fake.started = fail
+    split("failed")
+    fake.started = window.engine.cancel      # not window.cancel: this runs in the worker's thread
+    split("cancelled")
+    fake.started = None
+    split("done")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="needs Windows")
+def test_windows_accepts_the_request_to_stay_awake(window):
+    import ctypes
+    set_state = ctypes.windll.kernel32.SetThreadExecutionState
+    set_state.restype = ctypes.c_uint32
+    window._keep_awake(True)
+    assert set_state(0x80000000) == 0x80000001      # returns what was set before
+    window._keep_awake(True)
+    window._keep_awake(False)
+    assert set_state(0x80000000) == 0x80000000
+
+
 def test_stem_mixer_sums_with_levels_and_stays_in_sync(tmp_path):
     from stemsplitter.player import StemMixer
     rng = np.random.default_rng(1)

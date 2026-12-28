@@ -12,7 +12,8 @@ import imageio_ffmpeg
 from PySide6.QtCore import qVersion
 
 HERE = Path(__file__).parent
-BUILD_TOOLS = {"pip", "setuptools", "wheel", "pyinstaller", "pyinstaller-hooks-contrib", "altgraph", "macholib"}
+BUILD_TOOLS = {"pip", "setuptools", "wheel", "pyinstaller", "pyinstaller-hooks-contrib", "altgraph", "macholib",
+               "dmgbuild", "ds-store", "ds_store", "mac-alias", "mac_alias"}
 RULE = "\n" + "=" * 90 + "\n"
 
 ffmpeg = imageio_ffmpeg.get_ffmpeg_version()

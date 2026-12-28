@@ -31,6 +31,7 @@ log = logging.getLogger("stemsplitter")
 MODEL_SR = 44100
 
 IS_MAC = sys.platform == "darwin"
+IS_WINDOWS = os.name == "nt"
 
 # Apple GPUs: let the rare operation Metal doesn't implement run on the CPU instead of failing.
 # Has to be set before PyTorch is imported.

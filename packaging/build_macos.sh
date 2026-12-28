@@ -25,7 +25,7 @@ fi
 VENV=build/venv
 [ -x "$VENV/bin/python" ] || "$PYTHON" -m venv "$VENV"
 "$VENV/bin/python" -m pip install --quiet --upgrade pip
-"$VENV/bin/python" -m pip install --quiet -r requirements.txt "pyinstaller>=6.10,<7" pillow
+"$VENV/bin/python" -m pip install --quiet -r requirements.txt "pyinstaller>=6.10,<7" "dmgbuild>=1.6.5,<2" pillow
 
 VERSION=$("$VENV/bin/python" -c "import stemsplitter; print(stemsplitter.__version__)")
 APP="dist/Stem Splitter.app"
@@ -59,20 +59,13 @@ if [ -n "${CODESIGN_IDENTITY:-}" ] && [ -n "${NOTARY_PROFILE:-}" ]; then
     xcrun stapler staple "$APP"
 fi
 
-STAGE=build/dmg
-rm -rf "$STAGE" "$DMG"
-mkdir -p "$STAGE"
-ditto "$APP" "$STAGE/Stem Splitter.app"
-ln -s /Applications "$STAGE/Applications"
-mkdir "$STAGE/Licenses"
-cp LICENSE build/THIRD_PARTY_LICENSES.txt "$STAGE/Licenses/"
-# hdiutil sometimes reports "Resource busy" while the system indexes the new files.
+rm -f "$DMG"
+# macOS sometimes reports "Resource busy" while it indexes the new files.
 for attempt in 1 2 3; do
-    hdiutil create -volname "Stem Splitter" -srcfolder "$STAGE" -ov -format UDZO "$DMG" && break
+    "$VENV/bin/dmgbuild" -s packaging/dmg_settings.py -D app="$APP" "Stem Splitter" "$DMG" && break
     [ "$attempt" = 3 ] && exit 1
     sleep 10
 done
-rm -rf "$STAGE"
 
 if [ -n "${CODESIGN_IDENTITY:-}" ] && [ -n "${NOTARY_PROFILE:-}" ]; then
     codesign --force --timestamp --sign "$CODESIGN_IDENTITY" "$DMG"
