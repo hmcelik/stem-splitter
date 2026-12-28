@@ -37,5 +37,5 @@ body:
       description: |
         Windows: `%LOCALAPPDATA%\StemSplitter\app.log`
         Mac: `~/Library/Application Support/StemSplitter/app.log`
-        The log starts over when the app opens, so copy it before you restart. It can contain file names and folder paths, so remove anything private.
+        The log starts over when the app opens, and the previous session's log is kept as `app.previous.log` in the same folder. It can contain file names and folder paths, so remove anything private.
       render: text

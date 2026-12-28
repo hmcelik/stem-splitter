@@ -191,6 +191,7 @@ class Result:
     full_stems: set[str] = field(default_factory=set)   # names in `stems` that were split further
     sample_rate: int = 0
     residual_db: float = float("nan")   # level of (mix - sum of stems) relative to mix, dB
+    clipped: list[str] = field(default_factory=list)   # stems clipped by the chosen format
 
 
 class Cancelled(Exception):
@@ -280,6 +281,19 @@ def output_path(path: Path, fmt: str) -> Path:
     if suffix in _AUDIO_EXTENSIONS:
         return path.with_suffix(ext)
     return path.parent / (path.name + ext)
+
+
+def will_clip(x: np.ndarray, fmt: str) -> bool:
+    """True when writing x in fmt would clip samples above full scale."""
+    _, subtype = OUTPUT_FORMATS[fmt]
+    return subtype != "FLOAT" and x.size > 0 and float(np.max(np.abs(x))) > 1.0
+
+
+def clipping_warning(names: list[str]) -> str:
+    return (
+        f"Clipped in the saved format: {', '.join(names)}. "
+        "Use WAV 32-bit float to keep the full level."
+    )
 
 
 def write_audio(path: Path, x: np.ndarray, sr: int, fmt: str) -> Path:
@@ -507,6 +521,8 @@ class Engine:
             s = native[name]
             if orig_channels == 1:
                 s = s.mean(axis=0, keepdims=True)
+            if will_clip(s, job.output_format):
+                result.clipped.append(name)
             out = write_audio(job.output_dir / f"{base} - {name}", s, sr, job.output_format)
             result.stems[name] = out
             if kind == "full":
@@ -713,13 +729,18 @@ class Engine:
 
 def main(argv=None):
     import argparse
+    from . import __version__
+
     ap = argparse.ArgumentParser(description="Split a song into stems")
     ap.add_argument("inputs", nargs="+", type=Path, help="audio files or folders of audio files")
+    ap.add_argument("--version", action="version", version=__version__)
     ap.add_argument("-o", "--output", type=Path, default=None)
     ap.add_argument("-p", "--preset", choices=list(PRESETS), default="max6")
     ap.add_argument("-q", "--quality", choices=list(QUALITY), default="High")
     ap.add_argument("-f", "--format", choices=list(OUTPUT_FORMATS), default="WAV 32-bit float")
-    ap.add_argument("--vocal-model", default=DEFAULT_VOCAL_MODEL)
+    models = "; ".join(f"{name} ({description})" for name, description in VOCAL_MODELS.items())
+    ap.add_argument("--vocal-model", default=DEFAULT_VOCAL_MODEL,
+                    help=f"Model filename (default: %(default)s). Known models: {models}")
     ap.add_argument("--residual", choices=["none", "file", "other"], default="none")
     ap.add_argument("--split-vocals", action="store_true", help="lead / backing vocals")
     ap.add_argument("--dereverb", action="store_true", help="dry + reverb vocal stems")
@@ -740,10 +761,13 @@ def main(argv=None):
             try:
                 songs = sorted(q for q in path.iterdir() if q.is_file() and q.suffix.lower() in AUDIO_EXT)
             except OSError as exc:
-                ap.error(str(exc))
+                print(f"Skipping {path}: {exc.strerror or exc}", file=sys.stderr)
+                continue
             if not songs:
-                ap.error(f"No audio files found in {path}")
+                print(f"Skipping {path}: no audio files in it", file=sys.stderr)
             inputs.extend(songs)
+    if not inputs:
+        ap.error("No audio files found")
     eng = Engine()
     print("Device:", eng.device_info())
     failed: list[tuple[Path, Exception]] = []
@@ -766,6 +790,8 @@ def main(argv=None):
         for k, p in res.stems.items():
             tag = " (full, also split)" if k in res.full_stems else ""
             print(f"  {k:22s} {p}{tag}")
+        if res.clipped:
+            print(clipping_warning(res.clipped))
     if failed:
         print(f"{len(failed)} of {len(inputs)} songs failed:", file=sys.stderr)
         for inp, e in failed:

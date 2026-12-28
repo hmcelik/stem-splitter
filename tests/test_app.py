@@ -103,6 +103,26 @@ def test_downmix_keeps_channel_levels_and_residual(monkeypatch, tmp_path, weight
     np.testing.assert_allclose(sum(stems.values()), expected, atol=1e-5)
 
 
+def test_vocal_model_help_and_custom_filename(monkeypatch, capsys, tmp_path):
+    with pytest.raises(SystemExit) as exit_info:
+        eng.main(["--help"])
+    assert exit_info.value.code == 0
+    help_text = "".join(capsys.readouterr().out.split())
+    assert f"default:{eng.DEFAULT_VOCAL_MODEL}" in help_text
+    for filename, description in eng.VOCAL_MODELS.items():
+        assert filename in help_text
+        assert "".join(description.split()) in help_text
+
+    from types import SimpleNamespace
+
+    def check_model(self, job, progress):
+        assert job.vocal_model == "custom.ckpt"
+        return SimpleNamespace(residual_db=0, stems={}, clipped=[])
+
+    monkeypatch.setattr(eng.Engine, "run", check_model)
+    assert eng.main([str(tmp_path / "song.wav"), "--vocal-model", "custom.ckpt"]) == 0
+
+
 def test_cancel_stops_in_the_middle_of_a_model(monkeypatch, song, tmp_path):
     fake = FakeSeparator()
     e = make_engine(monkeypatch, fake)
@@ -113,6 +133,15 @@ def test_cancel_stops_in_the_middle_of_a_model(monkeypatch, song, tmp_path):
     assert eng._on_chunk is None
     fake.started = None                      # the engine is usable again afterwards
     assert e.run(eng.Job(song, tmp_path / "out")).stems
+
+
+def test_cli_version_without_inputs(capsys):
+    from stemsplitter import __version__
+
+    with pytest.raises(SystemExit) as exit_info:
+        eng.main(["--version"])
+    assert exit_info.value.code == 0
+    assert capsys.readouterr().out.strip() == __version__
 
 
 def test_command_line_continues_after_a_song_fails(monkeypatch, song, tmp_path, capsys):
@@ -146,6 +175,33 @@ def test_gpu_can_be_turned_off(monkeypatch):
     assert eng.Engine.gpu() == ("", 0.0)
 
 
+@pytest.mark.parametrize("bundled", [False, True])     # pythonw on Windows, the packaged Mac app
+def test_the_previous_log_is_kept(monkeypatch, tmp_path, bundled):
+    import io
+    from stemsplitter import gui
+    monkeypatch.setattr(eng, "app_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(sys, "frozen", bundled, raising=False)
+
+    def open_app(text):
+        with monkeypatch.context() as m:
+            for name in ("stdout", "stderr"):
+                m.setattr(sys, name, io.StringIO() if bundled else None)
+            gui._ensure_std_streams()
+            log = sys.stdout
+            print(text)
+        log.close()
+
+    def logs():
+        return {p.name: p.read_text(encoding="utf-8").strip() for p in tmp_path.iterdir()}
+
+    open_app("first")
+    assert logs() == {"app.log": "first"}
+    open_app("second")
+    assert logs() == {"app.log": "second", "app.previous.log": "first"}
+    open_app("third")
+    assert logs() == {"app.log": "third", "app.previous.log": "second"}
+
+
 @pytest.fixture
 def window(monkeypatch, tmp_path):
     from PySide6.QtCore import QSettings
@@ -159,6 +215,30 @@ def window(monkeypatch, tmp_path):
     w = gui.MainWindow()
     yield w
     w.close()
+
+
+def test_close_during_split_can_be_declined(window, monkeypatch):
+    from unittest.mock import Mock
+    from PySide6.QtGui import QCloseEvent
+    from PySide6.QtWidgets import QMessageBox
+
+    worker = Mock()
+    window.worker = worker
+    window.running_indices = [0, 1]
+    answer = QMessageBox.No
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: answer)
+    try:
+        event = QCloseEvent()
+        window.closeEvent(event)
+        assert not event.isAccepted()
+        assert not window._cancelled and window.running_indices == [0, 1]
+        worker.stop.assert_not_called()
+        answer = QMessageBox.Yes
+        window.closeEvent(event)
+        assert event.isAccepted()
+        worker.stop.assert_called_once()
+    finally:
+        window.worker = None
 
 
 def test_removing_a_song_during_a_run_keeps_the_right_one_active(window):
@@ -176,6 +256,34 @@ def test_removing_a_song_during_a_run_keeps_the_right_one_active(window):
     assert window.song_title.text() == "b"
 
 
+def test_drop_reports_empty_and_partial_results(window, tmp_path):
+    from unittest.mock import Mock
+    from PySide6.QtCore import QMimeData, QUrl
+
+    folder = tmp_path / "empty"
+    folder.mkdir()
+    note = tmp_path / "notes.txt"
+    note.touch()
+    song = tmp_path / "demo.wav"
+    sf.write(str(song), np.zeros(4800, np.float32), 48000)
+
+    def drop(*paths):
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(p)) for p in paths])
+        event = Mock()
+        event.mimeData.return_value = mime
+        window.dropEvent(event)
+        event.acceptProposedAction.assert_called_once()
+
+    drop(folder, note)
+    assert not window.songs and "No audio files" in window.notice.text()
+    drop(song, note, folder)
+    assert [s.path for s in window.songs] == [song]
+    assert "2 skipped" in window.notice.text()
+    drop(song)
+    assert len(window.songs) == 1 and "1 skipped" in window.notice.text()
+
+
 def test_songs_with_the_same_name_get_their_own_folder(window, tmp_path):
     window.out_dir = tmp_path
     window.add_files([Path("x/Song.wav"), Path("y/song.mp3"), Path("z/other.wav")])
@@ -185,6 +293,28 @@ def test_songs_with_the_same_name_get_their_own_folder(window, tmp_path):
             s.folder.mkdir(exist_ok=True)
             (s.folder / "stem.wav").touch()
     assert [s.folder.name for s in window.songs] == ["Song", "song (2)", "other"]
+
+
+def test_window_restores_geometry_and_maximized_state(window):
+    from PySide6.QtCore import Qt
+
+    window.settings.remove("window_geometry")
+    original = window.size()
+    window._restore_settings()
+    assert window.size() == original
+    window.resize(1100, 700)
+    window.move(20, 30)
+    window._save_settings()
+    window.resize(1250, 780)
+    window._restore_settings()
+    # Qt may shrink the window on a small offscreen display.
+    assert window.width() <= 1100 and window.height() <= 700
+    assert window.screen().availableGeometry().intersects(window.frameGeometry())
+    window.setWindowState(Qt.WindowMaximized)
+    window._save_settings()
+    window.setWindowState(Qt.WindowNoState)
+    window._restore_settings()
+    assert window.isMaximized()
 
 
 def test_stems_of_an_earlier_session_are_not_overwritten(window, tmp_path):
@@ -389,6 +519,65 @@ def test_save_as_asks_before_replacing_a_file_the_dialog_did_not_see(monkeypatch
     name = "new.wav"                            # nothing to replace
     window.save_stem(track)
     assert (tmp_path / "new.flac").exists() and len(asked) == 3
+
+
+def test_will_clip_only_for_fixed_point_formats():
+    x = np.array([[0.5, -1.2]], np.float32)
+    assert eng.will_clip(x, "WAV 16-bit")
+    assert eng.will_clip(x, "FLAC 24-bit")
+    assert not eng.will_clip(x, "WAV 32-bit float")
+    assert not eng.will_clip(np.zeros((2, 0), np.float32), "WAV 16-bit")
+    assert "vocals" in eng.clipping_warning(["vocals"])
+    assert "32-bit float" in eng.clipping_warning(["vocals"])
+
+
+def test_save_as_tells_when_the_stem_was_clipped(monkeypatch, window, tmp_path):
+    from PySide6.QtWidgets import QFileDialog
+    from stemsplitter.widgets import Track
+    stem = tmp_path / "stem.wav"
+    x = np.array([[1.2, -0.5]], np.float32)
+    sf.write(str(stem), x.T, 48000, subtype="FLOAT")
+    track = Track(window.timeline, "vocals", stem)
+    monkeypatch.setattr(QFileDialog, "getSaveFileName",
+                        lambda *a: (str(tmp_path / "vocals.wav"), "WAV 24-bit (*.wav)"))
+    window.save_stem(track)
+    assert "Clipped in the saved format: vocals" in window.notice.text()
+    assert "32-bit float" in window.notice.text()
+
+
+def test_finished_split_tells_when_stems_were_clipped(window, song):
+    window.add_files([song])
+    window.running_indices = [0]
+    res = eng.Result(clipped=["vocals", "drums"], residual_db=-40.0)
+    window._on_done(0, res)
+    assert "Clipped in the saved format: vocals, drums" in window.notice.text()
+    assert "32-bit float" in window.notice.text()
+
+
+def test_export_all_checks_every_conflict_before_copying(window, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+    dest = tmp_path / "export"
+    dest.mkdir()
+    stems = {name: tmp_path / name for name in ("one.wav", "two.wav", "three.wav")}
+    for path in stems.values():
+        path.write_bytes(b"new")
+    for name in ("two.wav", "three.wav"):
+        (dest / name).write_bytes(b"old")
+    window.shown = SimpleNamespace(result=SimpleNamespace(stems=stems))
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(dest))
+    prompts = []
+    answer = QMessageBox.No
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: prompts.append(args[2]) or answer)
+    window.export_all()
+    assert len(prompts) == 1 and "2" in prompts[0]
+    assert not (dest / "one.wav").exists()
+    assert all(path.read_bytes() == b"old" for path in dest.iterdir())
+    answer = QMessageBox.Yes
+    window.export_all()
+    assert len(prompts) == 2
+    assert all((dest / name).read_bytes() == b"new" for name in stems)
 
 
 def test_m4a_original_plays_as_a_decoded_copy(window, tmp_path):

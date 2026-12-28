@@ -21,11 +21,15 @@
   <a href="#separation-modes">Modes</a> ·
   <a href="#speed-and-settings">Speed</a> ·
   <a href="#troubleshooting">Troubleshooting</a> ·
-  <a href="#contributing">Contributing</a>
+  <a href="#contributing">Contributing</a> ·
+  <a href="https://github.com/hmcelik/stem-splitter/wiki">Wiki</a> ·
+  <a href="https://github.com/hmcelik/stem-splitter/discussions">Discussions</a>
 </p>
 
 <p align="center">
-  <img src="docs/window.png" width="900" alt="The Stem Splitter window: a song split into vocals, drums, bass, guitar, piano and other, each on its own track with waveform, level and meter">
+  <img src="docs/demo.gif" width="900" alt="Stem Splitter in use: a song is dropped into the window and split into vocals, drums, bass, guitar, piano and other. Then the vocals are soloed, muted for an instrumental, and the drums are dragged out to a DAW.">
+  <br>
+  <sub>Song in the demo: "The Dreamers" by <a href="https://www.joshwoodward.com/">Josh Woodward</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></sub>
 </p>
 
 - **Up to 13 stems.** Six main stems, plus optional splits into lead and backing vocals, dry vocal and reverb, and the separate drums of the kit.
@@ -61,9 +65,9 @@ The first start installs everything automatically: Python if it's missing, then 
 
 ## Features
 
-- Drag songs (WAV, FLAC, MP3, M4A, AIFF, OGG…) or whole folders into a queue.
+- Drag songs (WAV, FLAC, MP3, M4A, AIFF, OGG…) or whole folders into a queue. The status bar reports skipped items and drops without audio.
 - **Listen to all stems together**, in sync on a timeline: mute, solo, a level fader and a meter per track, zoom, loop, and the original song to compare with.
-- **Drag a track's name straight into your DAW**, or right-click it for **Save as…** (WAV 32f / WAV 24 / FLAC 24).
+- **Drag a track's name straight into your DAW**, or right-click it for **Save as…** (WAV 32f / WAV 24 / FLAC 24). Copying all stems asks once before replacing any files.
 - Batch processing in the background with live progress, and settings remembered between sessions.
 - Command-line mode for scripting.
 
@@ -98,6 +102,8 @@ With everything on you get up to 13 stems. **Also keep the full stems** writes t
 
 ## Speed and settings
 
+The window remembers its size, position and maximized state between sessions.
+
 Speed depends mostly on the GPU, and especially on its **graphics memory (VRAM)**. When a model doesn't fit, Windows spills it into system RAM, which is many times slower. On a Mac the GPU shares the Mac's memory, so close other big apps if you have 8 or 16 GB.
 
 | Setting | Options | Effect |
@@ -106,6 +112,8 @@ Speed depends mostly on the GPU, and especially on its **graphics memory (VRAM)*
 | **Quality** | Fast / Standard / High / Extreme | Overlap between processing windows: 2 / 4 / 8 / 16. Each step doubles the time. |
 | **Mode** | *6 stems, maximum* or *6 stems, faster* | *Faster* skips the separate vocal pass. |
 | **Extra splits** | on / off | Each one adds a pass. |
+
+Closing the window during a batch asks for confirmation. Choose **No** to keep the current split and queued songs running.
 
 Reference: an **RTX A1000 Laptop GPU (4 GB)** with an i7-13700H and 16 GB RAM processed a 4:35 song in *Maximum quality*, *Standard*, FP32, with all three extra splits, in about **24 minutes** (vocals 8:44, 6 stems 4:47, lead/backing 5:36, de-reverb 3:49, drum kit 1:12). On cards with 4–6 GB, use FP16. Measured numbers from other GPUs and Macs are welcome in a [speed report](https://github.com/hmcelik/stem-splitter/issues/new?template=speed_report.yml).
 
@@ -149,6 +157,8 @@ On a Mac, the installed app has the same command line:
 
 ## Troubleshooting
 
+The [wiki](https://github.com/hmcelik/stem-splitter/wiki) has a full guide and more answers. Still stuck? Ask in [Discussions](https://github.com/hmcelik/stem-splitter/discussions).
+
 - **Mac: the split fails or gives odd results on the GPU:** start the app from Terminal with `STEMSPLITTER_DEVICE=cpu "/Applications/Stem Splitter.app/Contents/MacOS/Stem Splitter"` to use the CPU, and open an issue with your Mac model.
 - **`Device: CPU` despite an NVIDIA GPU:** update the GPU driver and run `setup.bat` again.
 - **`No module named …`:** run `setup.bat` again. It only installs what's missing.
@@ -160,6 +170,7 @@ On a Mac, the installed app has the same command line:
 
 Help is welcome, and you don't need a powerful GPU or a full install for most of it:
 
+- **Ask or share.** Questions, ideas and things you made with your stems go in [Discussions](https://github.com/hmcelik/stem-splitter/discussions).
 - **Share your timings.** [Tell us how fast it runs](https://github.com/hmcelik/stem-splitter/issues/new?template=speed_report.yml) on your GPU or Mac.
 - **Report a bug or suggest a feature or model** in the [issues](https://github.com/hmcelik/stem-splitter/issues/new/choose).
 - **Write code.** The [good first issues](https://github.com/hmcelik/stem-splitter/labels/good%20first%20issue) are small and self-contained. The interface and the tests run without PyTorch or any model download, so [setup](CONTRIBUTING.md#quick-setup) takes a few minutes.

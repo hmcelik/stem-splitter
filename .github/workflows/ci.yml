@@ -10,8 +10,43 @@ permissions:
   contents: read
 
 jobs:
+  # Edits to the README, other Markdown files, docs/ and the issue forms don't need a build.
+  # The other jobs are skipped for them, and GitHub counts a skipped job as passed.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Look for changes outside the docs
+        id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          code=true
+          case "$EVENT" in
+            pull_request) base=HEAD^1 ;;  # HEAD is the merge of the pull request into its target
+            push) base=$BEFORE; git fetch -q --depth=1 origin "$BEFORE" ;;
+            *) base= ;;                   # started by hand: run everything
+          esac
+          if [ -n "$base" ]; then
+            files=$(git diff --name-only --no-renames "$base" HEAD)
+            echo "$files"
+            if [ -n "$files" ] && ! grep -qvE '\.md$|^docs/|^\.github/ISSUE_TEMPLATE/' <<< "$files"; then
+              code=false
+            fi
+          fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
   # Quick feedback for contributors: no PyTorch and no models.
   tests:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -34,10 +69,14 @@ jobs:
         run: python -m pytest -q tests/test_app.py
 
   macos:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     uses: ./.github/workflows/build-macos.yml
     secrets: inherit
 
   windows:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
