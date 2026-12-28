@@ -144,6 +144,25 @@ def test_cli_version_without_inputs(capsys):
     assert capsys.readouterr().out.strip() == __version__
 
 
+def test_command_line_stops_cleanly_on_ctrl_c(monkeypatch, capsys, tmp_path):
+    from types import SimpleNamespace
+
+    calls = 0
+
+    def run_then_interrupt(self, job, progress):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise KeyboardInterrupt
+        return SimpleNamespace(residual_db=0.0, stems={}, clipped=[])
+
+    monkeypatch.setattr(eng.Engine, "run", run_then_interrupt)
+    code = eng.main([str(tmp_path / "one.wav"), str(tmp_path / "two.wav"), str(tmp_path / "three.wav")])
+    assert code == 130
+    err = capsys.readouterr().err
+    assert "Stopped after 1 of 3 songs." in err
+
+
 def test_empty_file_says_it_contains_no_audio(tmp_path):
     empty = tmp_path / "song.wav"
     sf.write(str(empty), np.zeros((0, 2), np.float32), 48000, subtype="FLOAT")

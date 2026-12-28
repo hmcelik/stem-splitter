@@ -779,27 +779,34 @@ def main(argv=None):
     eng = Engine()
     print("Device:", eng.device_info())
     failed: list[tuple[Path, Exception]] = []
+    finished = 0
     used: set[str] = set()
-    for inp in inputs:
-        # Songs in one run may share a name. A later run of the same command overwrites.
-        parent = a.output or inp.parent / "stems"
-        out = parent / folder_name(inp, lambda name: str(parent / name).lower() in used)
-        used.add(str(out).lower())
-        job = Job(inp, out, a.preset, a.vocal_model, a.quality, a.format, a.residual,
-                  split_vocals=a.split_vocals, dereverb=a.dereverb, split_drums=a.split_drums,
-                  keep_full=not a.no_full, precision="fp16" if a.fp16 else "fp32")
-        try:
-            res = eng.run(job, lambda f, m: print(f"[{f*100:5.1f}%] {m}", flush=True))
-        except Exception as e:      # one bad file shouldn't stop the songs after it
-            log.exception("Could not split %s", inp)
-            failed.append((inp, e))
-            continue
-        print(f"Residual (unassigned) energy: {res.residual_db:.1f} dB")
-        for k, p in res.stems.items():
-            tag = " (full, also split)" if k in res.full_stems else ""
-            print(f"  {k:22s} {p}{tag}")
-        if res.clipped:
-            print(clipping_warning(res.clipped))
+    try:
+        for inp in inputs:
+            # Songs in one run may share a name. A later run of the same command overwrites.
+            parent = a.output or inp.parent / "stems"
+            out = parent / folder_name(inp, lambda name: str(parent / name).lower() in used)
+            used.add(str(out).lower())
+            job = Job(inp, out, a.preset, a.vocal_model, a.quality, a.format, a.residual,
+                      split_vocals=a.split_vocals, dereverb=a.dereverb, split_drums=a.split_drums,
+                      keep_full=not a.no_full, precision="fp16" if a.fp16 else "fp32")
+            try:
+                res = eng.run(job, lambda f, m: print(f"[{f*100:5.1f}%] {m}", flush=True))
+            except Exception as e:      # one bad file shouldn't stop the songs after it
+                log.exception("Could not split %s", inp)
+                failed.append((inp, e))
+                continue
+            finished += 1
+            print(f"Residual (unassigned) energy: {res.residual_db:.1f} dB")
+            for k, p in res.stems.items():
+                tag = " (full, also split)" if k in res.full_stems else ""
+                print(f"  {k:22s} {p}{tag}")
+            if res.clipped:
+                print(clipping_warning(res.clipped))
+    except KeyboardInterrupt:
+        word = "song" if len(inputs) == 1 else "songs"
+        print(f"\nStopped after {finished} of {len(inputs)} {word}.", file=sys.stderr)
+        return 130
     if failed:
         print(f"{len(failed)} of {len(inputs)} songs failed:", file=sys.stderr)
         for inp, e in failed:
