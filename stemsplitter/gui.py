@@ -1077,10 +1077,10 @@ class MainWindow(QMainWindow):
         if text:
             self.notice_timer.start(8000)
 
-    def _with_extension(self, typed: Path, fmt: str) -> Path | None:
-        """The path with the extension of the format, or None to keep a file that is there.
+    def _with_extension(self, typed: Path, fmt: str | None, *, source_ext: str = "") -> Path | None:
+        """The path with the output or source extension, or None to keep a file that is there.
         The dialog only asked about the name as it was typed."""
-        dest = eng.output_path(typed, fmt)
+        dest = eng.output_path(typed, fmt) if fmt else eng.with_audio_extension(typed, source_ext)
         if dest != typed and dest.exists() and QMessageBox.question(
                 self, "Replace the file?", f"{dest.name} already exists. Do you want to replace it?",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
@@ -1096,10 +1096,9 @@ class MainWindow(QMainWindow):
         dest = Path(dest)
         self.settings.setValue("last_save_dir", str(dest.parent))
         fmt = None if chosen.startswith("Same") else chosen.split(" (")[0]
-        if fmt:
-            dest = self._with_extension(dest, fmt)
-            if not dest:
-                return
+        dest = self._with_extension(dest, fmt, source_ext=t.path.suffix)
+        if not dest:
+            return
         try:
             if fmt:
                 data, sr = sf.read(str(t.path), dtype="float32", always_2d=True)

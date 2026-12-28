@@ -272,11 +272,17 @@ def fit_length(x: np.ndarray, n: int) -> np.ndarray:
 
 def output_path(path: Path, fmt: str) -> Path:
     """The path with the extension of the format: what write_audio() will write."""
-    ext = "." + OUTPUT_FORMATS[fmt][0]
+    return with_audio_extension(path, "." + OUTPUT_FORMATS[fmt][0])
+
+
+def with_audio_extension(path: Path, ext: str) -> Path:
+    """Use a source or output extension without truncating a dotted title."""
+    if not ext:
+        return path
     # Append instead of Path.with_suffix() for dotted titles ("Pt.2", "feat."), which
     # with_suffix() would truncate; only replace a known audio extension that differs.
     suffix = path.suffix.lower()
-    if suffix == ext:
+    if suffix == ext.lower():
         return path
     if suffix in _AUDIO_EXTENSIONS:
         return path.with_suffix(ext)

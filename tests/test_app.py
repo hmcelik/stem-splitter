@@ -550,6 +550,43 @@ def test_save_as_asks_before_replacing_a_file_the_dialog_did_not_see(monkeypatch
     assert (tmp_path / "new.flac").exists() and len(asked) == 3
 
 
+@pytest.mark.parametrize("source_name, subtype, wrong_suffix", [
+    ("stem.flac", "PCM_24", ".wav"),
+    ("stem.wav", "FLOAT", ".flac"),
+])
+def test_save_as_source_uses_the_source_extension_and_confirms_overwrites(
+        monkeypatch, window, tmp_path, source_name, subtype, wrong_suffix):
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    from stemsplitter.widgets import Track
+    stem = tmp_path / source_name
+    sf.write(str(stem), np.zeros((128, 2), np.float32), 48000, subtype=subtype)
+    track = Track(window.timeline, "vocals", stem)
+    name, answer, asked = "vocals" + wrong_suffix, QMessageBox.No, []
+    monkeypatch.setattr(QFileDialog, "getSaveFileName",
+                        lambda *a: (str(tmp_path / name), f"Same as source (*{stem.suffix})"))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: asked.append(a[2]) or answer)
+
+    dest = tmp_path / ("vocals" + stem.suffix)
+    dest.write_bytes(b"keep")
+    window.save_stem(track)
+    assert dest.read_bytes() == b"keep" and not (tmp_path / name).exists()
+    assert len(asked) == 1 and dest.name in asked[0]
+
+    name, answer = "vocals", QMessageBox.Yes
+    window.save_stem(track)
+    assert dest.read_bytes() == stem.read_bytes() and not (tmp_path / name).exists()
+    assert len(asked) == 2
+
+    for name, expected in (("new" + wrong_suffix, "new" + stem.suffix),
+                           ("part.2", "part.2" + stem.suffix),
+                           ("caps" + stem.suffix.upper(), "caps" + stem.suffix.upper())):
+        window.save_stem(track)
+        assert (tmp_path / expected).read_bytes() == stem.read_bytes()
+        if expected != name:
+            assert not (tmp_path / name).exists()
+    assert len(asked) == 2
+
+
 def test_will_clip_only_for_fixed_point_formats():
     x = np.array([[0.5, -1.2]], np.float32)
     assert eng.will_clip(x, "WAV 16-bit")
