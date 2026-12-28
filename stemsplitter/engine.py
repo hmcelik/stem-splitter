@@ -434,6 +434,8 @@ class Engine:
 
         prog(0.02, "Loading audio")
         mix, sr = load_audio(job.input_path)
+        if mix.size == 0:
+            raise RuntimeError(f"{job.input_path.name} contains no audio")
         n_orig = mix.shape[1]
         orig_channels = mix.shape[0]
         if orig_channels == 1:

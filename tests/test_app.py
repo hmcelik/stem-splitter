@@ -144,6 +144,14 @@ def test_cli_version_without_inputs(capsys):
     assert capsys.readouterr().out.strip() == __version__
 
 
+def test_empty_file_says_it_contains_no_audio(tmp_path):
+    empty = tmp_path / "song.wav"
+    sf.write(str(empty), np.zeros((0, 2), np.float32), 48000, subtype="FLOAT")
+    with pytest.raises(RuntimeError, match="song.wav contains no audio"):
+        eng.Engine().run(eng.Job(empty, tmp_path / "out"))
+    assert not (tmp_path / "out").exists()
+
+
 def test_command_line_continues_after_a_song_fails(monkeypatch, song, tmp_path, capsys):
     monkeypatch.setattr(eng.Engine, "_get_separator", lambda *a: FakeSeparator())
     bad = tmp_path / "in" / "bad.wav"
