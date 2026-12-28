@@ -1,6 +1,7 @@
 """Stem Splitter - desktop UI (PySide6)."""
 from __future__ import annotations
 
+import ctypes
 import logging
 import os
 import re
@@ -740,8 +741,12 @@ class MainWindow(QMainWindow):
         self.clock.start()
 
     def _keep_awake(self, on: bool):
-        """Stop a Mac from going to sleep in the middle of a split."""
-        if on and eng.IS_MAC:
+        """Stop the computer from going to sleep in the middle of a split. The screen may turn off."""
+        if eng.IS_WINDOWS:
+            # Holds for the thread that calls it, so always call it from the window's own thread:
+            # ES_CONTINUOUS, with ES_SYSTEM_REQUIRED while songs are being split.
+            ctypes.windll.kernel32.SetThreadExecutionState(0x80000001 if on else 0x80000000)
+        elif on and eng.IS_MAC:
             self._awake = subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())])
         elif self._awake:
             self._awake.terminate()
