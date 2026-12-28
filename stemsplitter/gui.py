@@ -790,8 +790,6 @@ class MainWindow(QMainWindow):
         else:
             text += f"\n{clock(time.monotonic() - s.started)} elapsed"
         self.status.setText(text)
-        # The layout reserves too little for wrapped text next to a button, which cuts lines off.
-        self.status.setMinimumHeight(self.status.heightForWidth(self.status.width()))
         if s is self.shown and self.tracks:
             self.tracks[0].lane.set_state(progress=s.progress)
 

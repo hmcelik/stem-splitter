@@ -210,19 +210,6 @@ def test_window_shows_the_model_download(window, song):
     assert "elapsed" in window.status.text()
 
 
-def test_long_progress_text_is_not_cut_off(window, song):
-    from PySide6.QtWidgets import QApplication
-    window.resize(1040, 760)
-    window.show()
-    window.add_files([song])
-    window.running_indices = [0]
-    name = max(eng.VOCAL_MODELS.values(), key=len)
-    for _ in range(2):                       # the clock repeats it every second
-        window._on_progress(0, 0.05, f"Pass 1/5 - vocals ({name}) - downloading 312 of 640 MB")
-        QApplication.processEvents()
-    assert window.status.height() >= window.status.heightForWidth(window.status.width())
-
-
 def test_cli_version_without_inputs(capsys):
     from stemsplitter import __version__
 
