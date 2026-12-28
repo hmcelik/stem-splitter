@@ -346,11 +346,32 @@ def test_cli_album(monkeypatch, tmp_path):
 
     def record(self, job, progress):
         seen.append(job.input_path.name)
-        return SimpleNamespace(residual_db=0, stems={})
+        return SimpleNamespace(residual_db=0, stems={}, clipped=[])
 
     monkeypatch.setattr(eng.Engine, "run", record)
     assert eng.main([str(album)]) == 0
     assert seen == ["01.wav", "02.FLAC"]
+
+
+def test_cli_skips_folders_without_audio(monkeypatch, tmp_path, capsys):
+    from types import SimpleNamespace
+
+    (tmp_path / "artwork").mkdir()
+    (tmp_path / "artwork" / "cover.png").touch()
+    (tmp_path / "disc 1").mkdir()
+    (tmp_path / "disc 1" / "01.wav").touch()
+    (tmp_path / "bonus.wav").touch()
+    seen = []
+
+    def record(self, job, progress):
+        seen.append(job.input_path.name)
+        return SimpleNamespace(residual_db=0, stems={}, clipped=[])
+
+    monkeypatch.setattr(eng.Engine, "run", record)
+    assert eng.main([str(tmp_path / "*")]) == 0
+    assert seen == ["bonus.wav", "01.wav"]
+    err = capsys.readouterr().err
+    assert "artwork" in err and "no audio files" in err
 
 
 def test_cli_empty_album(tmp_path, capsys):
