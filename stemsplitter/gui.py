@@ -781,10 +781,14 @@ class MainWindow(QMainWindow):
         self.run_title.setText(s.path.stem)
         self.run_percent.setText(f"{s.progress:.0%}")
         self.run_bar.setValue(int(s.progress * 1000))
-        m = re.fullmatch(r"Pass (\d+)/(\d+) - (.*?)(?: - \d+%)?", s.status)
+        m = re.fullmatch(r"Pass (\d+)/(\d+) - (.*?)(?: - (?:\d+%|downloading (.*)))?", s.status)
         text = f"Pass {m[1]} of {m[2]}: {m[3]}" if m else s.status
-        text += ("\nLoading the model. The first time, it has to download (0.2 to 0.9 GB)." if self._loading_model
-                 else f"\n{clock(time.monotonic() - s.started)} elapsed")
+        if m and m[4]:
+            text += f"\nDownloading the model, only this once: {m[4]}"
+        elif self._loading_model:
+            text += "\nLoading the model"
+        else:
+            text += f"\n{clock(time.monotonic() - s.started)} elapsed"
         self.status.setText(text)
         if s is self.shown and self.tracks:
             self.tracks[0].lane.set_state(progress=s.progress)

@@ -328,6 +328,7 @@ _patch_lock = threading.Lock()
 _patched = False
 _capture: dict[str, np.ndarray] = {}
 _on_chunk: Callable[[int, int], None] | None = None     # (chunks done, chunks in this loop)
+_on_download: Callable[[int, int], None] | None = None  # (bytes done, bytes in this file or 0)
 
 
 def _tracked(iterable, *_args, **_kwargs):
@@ -340,9 +341,27 @@ def _tracked(iterable, *_args, **_kwargs):
         yield item
 
 
+class _DownloadBar:
+    """Stands in for tqdm while a model file downloads: reports every block to the running
+    engine, which shows it and can stop the download by raising Cancelled. The library
+    then deletes the unfinished file."""
+
+    def __init__(self, total: int = 0, **_kwargs):
+        self.total = total
+        self.done = 0
+
+    def update(self, n: int):
+        self.done += n
+        if _on_download:
+            _on_download(self.done, self.total)
+
+    def close(self):
+        pass
+
+
 def _patch_audio_separator() -> None:
     """Disable the library's peak normalisation, capture stems in memory instead of letting it
-    write (it writes 16-bit via pydub by default), and follow its inference loops."""
+    write (it writes 16-bit via pydub by default), and follow its downloads and inference loops."""
     global _patched
     with _patch_lock:
         if _patched:
@@ -350,6 +369,7 @@ def _patch_audio_separator() -> None:
         try:
             from audio_separator.separator.uvr_lib_v5 import spec_utils
             from audio_separator.separator.uvr_lib_v5.demucs import apply as demucs_apply
+            from audio_separator.separator import separator
             from audio_separator.separator.architectures import mdxc_separator
             from audio_separator.separator.common_separator import CommonSeparator
         except ModuleNotFoundError as e:
@@ -366,6 +386,7 @@ def _patch_audio_separator() -> None:
 
         spec_utils.normalize = _no_normalize
         CommonSeparator.final_process = _capture_final
+        separator.tqdm = _DownloadBar
         mdxc_separator.tqdm = _tracked
         demucs_apply.tqdm = SimpleNamespace(tqdm=_tracked)
         _patched = True
@@ -389,6 +410,7 @@ class Engine:
         self._log_cb = log_callback
         self._cancel = threading.Event()
         self._report: Callable[[float], None] | None = None   # progress within the current pass
+        self._note: Callable[[str], None] | None = None       # a note next to the current pass
 
     # -- public ---------------------------------------------------------------------
     def cancel(self):
@@ -557,7 +579,30 @@ class Engine:
         text = f"Pass {self._pass}/{self._n_passes} - {msg}"
         self._report = lambda done: prog(frac + 0.85 * done / max(self._n_passes, 1),
                                          f"{text} - {done:.0%}")
+        self._note = lambda note: prog(frac, f"{text} - {note}" if note else text)
         prog(frac, text)
+
+    def _follow_download(self):
+        """Download callback for one model, which can consist of several files."""
+        shown = None
+
+        def on_download(done: int, total: int):
+            nonlocal shown
+            self._check_cancel()
+            mb, total_mb = done // 10**6, total // 10**6
+            if max(mb, total_mb) < 1:       # a list or a config file
+                return
+            if done >= total > 0:
+                note = ""                   # complete: checked and loaded next
+            elif total_mb:
+                step = max(total_mb // 100, 1)
+                note = f"downloading {mb // step * step} of {total_mb} MB"
+            else:
+                note = f"downloading {mb} MB"
+            if note != shown and self._note:
+                self._note(note)
+            shown = note
+        return on_download
 
     def _follow(self, loops: int):
         """Chunk callback for one model run that consists of `loops` inference loops."""
@@ -678,12 +723,18 @@ class Engine:
 
     def _run_model(self, model_file: str, mix44: np.ndarray, job: Job,
                    overlap: int, shifts: int, complement: bool = True) -> dict[str, np.ndarray]:
+        global _on_chunk, _on_download
         self._check_cancel()
         sep = self._get_separator(job, overlap, shifts, model_file)
         if self._loaded_key != model_file:
             self._free_gpu()
             self._emit(f"Loading model {model_file} (downloads on first use)...")
-            sep.load_model(model_filename=model_file)
+            self._loaded_key = None         # what is loaded after a failed or cancelled download is unknown
+            _on_download = self._follow_download()
+            try:
+                sep.load_model(model_filename=model_file)
+            finally:
+                _on_download = None
             self._loaded_key = model_file
 
         with tempfile.TemporaryDirectory(prefix="stemsplit_") as td:
@@ -691,7 +742,6 @@ class Engine:
             sf.write(str(tmp), mix44.T, MODEL_SR, subtype="FLOAT")
             _capture.clear()
             # HTDemucs FT is a bag of four models, each run once per shift.
-            global _on_chunk
             _on_chunk = self._follow(4 * max(shifts, 1) if model_file == DEMUCS_FT else 1)
             try:
                 sep.separate(str(tmp))

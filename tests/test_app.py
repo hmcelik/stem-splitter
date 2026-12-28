@@ -135,6 +135,81 @@ def test_cancel_stops_in_the_middle_of_a_model(monkeypatch, song, tmp_path):
     assert e.run(eng.Job(song, tmp_path / "out")).stems
 
 
+class DownloadingSeparator(FakeSeparator):
+    """Downloads every model in ten blocks first, the way audio-separator does it."""
+    def __init__(self, total=640_000_000, on_block=None):
+        super().__init__()
+        self.total, self.on_block, self.blocks = total, on_block, 0
+
+    def load_model(self, model_filename):
+        bar = eng._DownloadBar(total=self.total, unit="iB", unit_scale=True)
+        for _ in range(10):
+            if self.on_block:
+                self.on_block()
+            self.blocks += 1
+            bar.update(64_000_000)
+        bar.close()
+        super().load_model(model_filename)
+
+
+@pytest.mark.parametrize("total, expected", [
+    (640_000_000, "downloading 318 of 640 MB"),
+    (0, "downloading 320 MB"),                  # the server didn't say how large it is
+])
+def test_model_download_is_reported(monkeypatch, song, tmp_path, total, expected):
+    e = make_engine(monkeypatch, DownloadingSeparator(total))
+    seen = []
+    e.run(eng.Job(song, tmp_path / "out", preset="sw6"), lambda f, m: seen.append((f, m)))
+    assert any(m.endswith(f" - {expected}") for _, m in seen)
+    assert [f for f, _ in seen] == sorted(f for f, _ in seen)
+    assert eng._on_download is None
+
+
+def test_cancel_stops_a_model_download(monkeypatch, song, tmp_path):
+    fake = DownloadingSeparator()
+    e = make_engine(monkeypatch, fake)
+    fake.on_block = lambda: e.cancel() if fake.blocks == 3 else None
+    with pytest.raises(eng.Cancelled):
+        e.run(eng.Job(song, tmp_path / "out"))
+    assert fake.blocks == 4 and fake.chunks == 0
+    assert eng._on_download is None
+    fake.on_block = None                     # the next split downloads it again
+    assert e.run(eng.Job(song, tmp_path / "out")).stems
+
+
+def test_a_cancelled_download_leaves_no_file(monkeypatch, tmp_path):
+    """The same with the real library, where it is installed (not in requirements-dev.txt)."""
+    pytest.importorskip("audio_separator")
+    from types import SimpleNamespace
+    from audio_separator.separator import separator
+    eng._patch_audio_separator()
+    response = SimpleNamespace(status_code=200, headers={"content-length": "80000000"},
+                               iter_content=lambda chunk_size: (bytes(chunk_size) for _ in range(10)))
+    monkeypatch.setattr(separator.requests, "get", lambda *a, **k: response)
+    e = eng.Engine()
+    e.cancel()
+    monkeypatch.setattr(eng, "_on_download", e._follow_download())
+    sep = separator.Separator(info_only=True)
+    with pytest.raises(eng.Cancelled):
+        sep.download_file_if_not_exists("https://example.com/model.ckpt", str(tmp_path / "model.ckpt"))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_window_shows_the_model_download(window, song):
+    window.add_files([song])
+    window.running_indices = [0]
+    window._on_progress(0, 0.05, "Pass 1/2 - vocals")
+    window._on_log("Loading model x.ckpt (downloads on first use)...")
+    assert "Loading the model" in window.status.text()
+    window._on_progress(0, 0.05, "Pass 1/2 - vocals - downloading 312 of 640 MB")
+    assert window.status.text().startswith("Pass 1 of 2: vocals\n")
+    assert "312 of 640 MB" in window.status.text()
+    window._on_progress(0, 0.05, "Pass 1/2 - vocals")
+    assert "Loading the model" in window.status.text()
+    window._on_progress(0, 0.10, "Pass 1/2 - vocals - 12%")
+    assert "elapsed" in window.status.text()
+
+
 def test_cli_version_without_inputs(capsys):
     from stemsplitter import __version__
 
