@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="440" viewBox="0 0 660 440">
+<!-- Background of the .dmg window. After a change, render it to dmg_background.png (660x440) and dmg_background@2x.png (1320x880). Finder draws the icons and their names on top (see dmg_settings.py). -->
+<rect width="660" height="440" fill="#2f333a"/>
+<rect width="660" height="96" fill="#202226"/>
+<rect y="96" width="660" height="1" fill="#141518"/>
+<path d="M30.5 97V440" stroke="#3a3f47"/>
+<path d="M90.5 97V440" stroke="#3a3f47"/>
+<path d="M150.5 97V440" stroke="#3a3f47"/>
+<path d="M210.5 97V440" stroke="#3a3f47"/>
+<path d="M270.5 97V440" stroke="#3a3f47"/>
+<path d="M330.5 97V440" stroke="#3a3f47"/>
+<path d="M390.5 97V440" stroke="#3a3f47"/>
+<path d="M450.5 97V440" stroke="#3a3f47"/>
+<path d="M510.5 97V440" stroke="#3a3f47"/>
+<path d="M570.5 97V440" stroke="#3a3f47"/>
+<path d="M630.5 97V440" stroke="#3a3f47"/>
+<text x="330" y="55" text-anchor="middle" font-family="Inter, -apple-system, sans-serif" font-size="21" font-weight="600" fill="#dcdfe3">Drag Stem Splitter into Applications</text>
+<rect x="251" y="224.0" width="6" height="8" rx="3.0" fill="#7d8590"/>
+<rect x="261" y="221.0" width="6" height="14" rx="3.0" fill="#7d8590"/>
+<rect x="271" y="216.0" width="6" height="24" rx="3.0" fill="#7d8590"/>
+<rect x="281" y="220.0" width="6" height="16" rx="3.0" fill="#7d8590"/>
+<rect x="291" y="213.0" width="6" height="30" rx="3.0" fill="#7d8590"/>
+<rect x="301" y="218.0" width="6" height="20" rx="3.0" fill="#7d8590"/>
+<rect x="311" y="211.0" width="6" height="34" rx="3.0" fill="#7d8590"/>
+<rect x="321" y="219.0" width="6" height="18" rx="3.0" fill="#7d8590"/>
+<rect x="331" y="215.0" width="6" height="26" rx="3.0" fill="#7d8590"/>
+<rect x="343" y="182.0" width="6" height="92" rx="3.0" fill="#e8557a"/>
+<rect x="355" y="190.0" width="6" height="76" rx="3.0" fill="#f0a030"/>
+<rect x="367" y="198.0" width="6" height="60" rx="3.0" fill="#4fa3e0"/>
+<rect x="379" y="206.0" width="6" height="44" rx="3.0" fill="#7ac74f"/>
+<rect x="391" y="214.0" width="6" height="28" rx="3.0" fill="#b07ae0"/>
+<rect x="403" y="222.0" width="6" height="12" rx="3.0" fill="#9aa3ad"/>
+<rect x="90" y="290" width="120" height="25" rx="5" fill="#b4b9c1"/>
+<rect x="450" y="290" width="120" height="25" rx="5" fill="#b4b9c1"/>
+</svg>
