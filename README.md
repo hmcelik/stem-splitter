@@ -32,6 +32,11 @@
   <sub>Song in the demo: "The Dreamers" by <a href="https://www.joshwoodward.com/">Josh Woodward</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></sub>
 </p>
 
+<p align="center">
+  If it's useful to you, a star at the top of this page helps other musicians find it.<br>
+  Know someone who makes music? Send them the link.
+</p>
+
 - **Up to 13 stems.** Six main stems, plus optional splits into lead and backing vocals, dry vocal and reverb, and the separate drums of the kit.
 - **Private.** Songs are processed on your computer and never uploaded. No account and no limits.
 - **Made for production.** Stems are lossless 32-bit float at the song's own sample rate and level, so with the leftover kept they add back up to the mix being separated.
@@ -175,8 +180,6 @@ Help is welcome, and you don't need a powerful GPU or a full install for most of
 - **Share your timings.** [Tell us how fast it runs](https://github.com/hmcelik/stem-splitter/issues/new?template=speed_report.yml) on your GPU or Mac.
 - **Report a bug or suggest a feature or model** in the [issues](https://github.com/hmcelik/stem-splitter/issues/new/choose).
 - **Write code.** The [good first issues](https://github.com/hmcelik/stem-splitter/labels/good%20first%20issue) are small and self-contained. The interface and the tests run without PyTorch or any model download, so [setup](CONTRIBUTING.md#quick-setup) takes a few minutes.
-
-If Stem Splitter is useful to you, a star helps other musicians find it.
 
 ## Credits and licenses
 
