@@ -207,7 +207,77 @@ def test_window_shows_the_model_download(window, song):
     window._on_progress(0, 0.05, "Pass 1/2 - vocals")
     assert "Loading the model" in window.status.text()
     window._on_progress(0, 0.10, "Pass 1/2 - vocals - 12%")
-    assert "elapsed" in window.status.text()
+    assert window.status.text().endswith("elapsed")
+
+
+def test_window_shows_the_time_left(monkeypatch, window, song):
+    from stemsplitter import gui
+    now = 1000.0
+    monkeypatch.setattr(gui.time, "monotonic", lambda: now)
+    window.add_files([song])
+    window.running_indices = [0]
+    window._on_progress(0, 0.05, "Pass 1/1 - vocals")
+    for percent in range(0, 21, 5):
+        window._on_progress(0, 0.05, f"Pass 1/1 - vocals - {percent}%")
+        now += 30
+    assert window.status.text().endswith("2:00 elapsed, about 8 min left")
+    window._on_progress(0, 0.92, "Writing stems")
+    assert window.status.text().endswith("elapsed")
+
+
+def split_times(passes, load=10.0, download=0.0):
+    """Progress reports (time, pass, count, done) of a split whose passes take that many seconds."""
+    now = 1000.0
+    for i, seconds in enumerate(passes, 1):
+        yield now, i, len(passes), None
+        for _ in range(10 if download else 0):
+            now += download / 10
+            yield now, i, len(passes), None
+        now += load
+        for percent in range(101):
+            yield now + seconds * percent / 100, i, len(passes), percent / 100
+        now += seconds
+
+
+@pytest.mark.parametrize("passes, off", [
+    ([600], 1), ([300, 300], 1), ([240, 480], 5), ([400, 200, 200], 8),
+])
+def test_time_left_is_steady_and_ends_right(passes, off):
+    from stemsplitter.timeleft import TimeLeft
+    left = TimeLeft()
+    steps = list(split_times(passes))
+    end = steps[-1][0]
+    assert left.text(1000.0) == ""
+    minutes = []
+    for now, *report in steps:
+        left.update(now, *report)
+        text = left.text(now)
+        if text:
+            minutes.append(1 if "less" in text else int(text.split()[1]))
+            assert abs(minutes[-1] - (end - now) / 60) <= off
+    assert len(minutes) > 0.9 * len(steps)
+    assert max(abs(a - b) for a, b in zip(minutes, minutes[1:])) <= 2
+    assert text == "less than a minute left"
+
+
+def test_time_left_waits_for_a_download():
+    from stemsplitter.timeleft import TimeLeft
+    left = TimeLeft()
+    for now, number, count, done in split_times([300, 300], download=600):
+        left.update(now, number, count, done)
+        if number == 2 and done is None:
+            assert left.text(now) in ("about 6 min left", "about 5 min left")
+    assert left.text(now) == "less than a minute left"
+
+
+def test_time_left_text():
+    from stemsplitter.timeleft import TimeLeft
+    left = TimeLeft()
+    for seconds, text in [(4000, "about 1 h 5 min left"), (3590, "about 1 h left"), (3500, "about 59 min left"),
+                          (61, "about 2 min left"), (59, "less than a minute left"), (-5, "less than a minute left"),
+                          (70, "less than a minute left"), (130, "about 3 min left")]:
+        left._finish = seconds
+        assert left.text(0) == text
 
 
 def test_cli_version_without_inputs(capsys):

@@ -27,6 +27,7 @@ from . import engine as eng
 from . import theme
 from .player import MASTER, Player, export_mix
 from .theme import SOFT, TEXT, font
+from .timeleft import TimeLeft
 from .widgets import (
     AUDIO_EXT, SONG, Check, ComboBox, Fader, Meter, Overview, OverviewLoader, Ruler, SmallButton,
     SongList, Timeline, Track, TrackHeader, audio_paths, clock, long_clock, show_db,
@@ -54,6 +55,10 @@ class QtLogHandler(logging.Handler):
             self.signal.emit(self.format(record))
         except Exception:
             pass
+
+
+# What the engine reports during a pass: number, count, name, then percent or download
+PASS = re.compile(r"Pass (\d+)/(\d+) - (.*?)(?: - (?:(\d+)%|downloading (.*)))?")
 
 
 class Worker(QObject):
@@ -108,6 +113,7 @@ class SongEntry:
     info: str = ""          # length and format, once measured
     progress: float = 0.0
     started: float = 0.0
+    time_left: TimeLeft = field(default_factory=TimeLeft)
     job: eng.Job | None = None
     result: eng.Result | None = None
     folder: Path | None = None      # where its stems go, chosen at the first split
@@ -760,8 +766,11 @@ class MainWindow(QMainWindow):
         s = self.songs[i]
         if s.state != "running":
             s.started = time.monotonic()
+            s.time_left = TimeLeft()
         s.set("running", msg)
         s.progress = frac
+        if m := PASS.fullmatch(msg):
+            s.time_left.update(time.monotonic(), int(m[1]), int(m[2]), int(m[4]) / 100 if m[4] else None)
         self.current = s
         self._loading_model &= not msg.endswith("%")
         self._refresh_item(i)
@@ -781,14 +790,16 @@ class MainWindow(QMainWindow):
         self.run_title.setText(s.path.stem)
         self.run_percent.setText(f"{s.progress:.0%}")
         self.run_bar.setValue(int(s.progress * 1000))
-        m = re.fullmatch(r"Pass (\d+)/(\d+) - (.*?)(?: - (?:\d+%|downloading (.*)))?", s.status)
+        m = PASS.fullmatch(s.status)
         text = f"Pass {m[1]} of {m[2]}: {m[3]}" if m else s.status
-        if m and m[4]:
-            text += f"\nDownloading the model, only this once: {m[4]}"
+        if m and m[5]:
+            text += f"\nDownloading the model, only this once: {m[5]}"
         elif self._loading_model:
             text += "\nLoading the model"
         else:
-            text += f"\n{clock(time.monotonic() - s.started)} elapsed"
+            now = time.monotonic()
+            left = s.time_left.text(now) if m else ""
+            text += f"\n{clock(now - s.started)} elapsed" + (f", {left}" if left else "")
         self.status.setText(text)
         if s is self.shown and self.tracks:
             self.tracks[0].lane.set_state(progress=s.progress)
