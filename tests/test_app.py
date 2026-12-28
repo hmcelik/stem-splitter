@@ -93,6 +93,33 @@ def test_gpu_can_be_turned_off(monkeypatch):
     assert eng.Engine.gpu() == ("", 0.0)
 
 
+@pytest.mark.parametrize("bundled", [False, True])     # pythonw on Windows, the packaged Mac app
+def test_the_previous_log_is_kept(monkeypatch, tmp_path, bundled):
+    import io
+    from stemsplitter import gui
+    monkeypatch.setattr(eng, "app_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(sys, "frozen", bundled, raising=False)
+
+    def open_app(text):
+        with monkeypatch.context() as m:
+            for name in ("stdout", "stderr"):
+                m.setattr(sys, name, io.StringIO() if bundled else None)
+            gui._ensure_std_streams()
+            log = sys.stdout
+            print(text)
+        log.close()
+
+    def logs():
+        return {p.name: p.read_text(encoding="utf-8").strip() for p in tmp_path.iterdir()}
+
+    open_app("first")
+    assert logs() == {"app.log": "first"}
+    open_app("second")
+    assert logs() == {"app.log": "second", "app.previous.log": "first"}
+    open_app("third")
+    assert logs() == {"app.log": "third", "app.previous.log": "second"}
+
+
 @pytest.fixture
 def window(monkeypatch, tmp_path):
     from PySide6.QtCore import QSettings
