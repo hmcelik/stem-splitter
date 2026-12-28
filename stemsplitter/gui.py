@@ -784,12 +784,14 @@ class MainWindow(QMainWindow):
         m = re.fullmatch(r"Pass (\d+)/(\d+) - (.*?)(?: - (?:\d+%|downloading (.*)))?", s.status)
         text = f"Pass {m[1]} of {m[2]}: {m[3]}" if m else s.status
         if m and m[4]:
-            text += f"\nDownloading the model, only this once: {m[4]}"
+            text += f"\nDownloading the model: {m[4]}"
         elif self._loading_model:
             text += "\nLoading the model"
         else:
             text += f"\n{clock(time.monotonic() - s.started)} elapsed"
         self.status.setText(text)
+        # The layout reserves too little for wrapped text next to a button, which cuts lines off.
+        self.status.setMinimumHeight(self.status.heightForWidth(self.status.width()))
         if s is self.shown and self.tracks:
             self.tracks[0].lane.set_state(progress=s.progress)
 
