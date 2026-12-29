@@ -231,7 +231,7 @@ class MainWindow(QMainWindow):
         self.songs: list[SongEntry] = []
         self.thread: QThread | None = None
         self.worker: Worker | None = None
-        self.running_indices: list[int] = []
+        self.running_indices: list[int | None] = []     # None: finished and removed from the list
         self.current: SongEntry | None = None       # being split
         self._loading_model = False
         self._cancelled = False
@@ -671,15 +671,31 @@ class MainWindow(QMainWindow):
 
     def remove_selected(self):
         r = self.queue.currentRow()
-        if r < 0 or r in self.running_indices:
+        if r >= 0 and r not in self.running_indices:
+            self._remove([r])
+
+    def _finished_rows(self) -> list[int]:
+        return [i for i, s in enumerate(self.songs) if s.state == "done"]
+
+    def remove_finished(self):
+        self._remove(self._finished_rows())
+
+    def _remove(self, rows: list[int]):
+        """Take songs off the list. Their files stay where they are."""
+        if not rows:
             return
         # takeItem() changes the selection, which must not look up songs in a half-updated list.
         self.queue.blockSignals(True)
-        self.queue.takeItem(r)
+        for r in reversed(rows):
+            self.queue.takeItem(r)
+            del self.songs[r]
         self.queue.blockSignals(False)
-        del self.songs[r]
-        self.running_indices = [i - (i > r) for i in self.running_indices]
-        self.show_song(self.queue.currentRow())
+        # The worker counts its songs by their place in this list, so a removed one leaves a gap.
+        self.running_indices = [None if i is None or i in rows else i - sum(r < i for r in rows)
+                                for i in self.running_indices]
+        if self.shown not in self.songs:
+            self.show_song(self.queue.currentRow())
+        self._refresh_buttons()
 
     def _song_menu(self, pos):
         if not self.queue.itemAt(pos):
@@ -687,6 +703,7 @@ class MainWindow(QMainWindow):
         menu = QMenu(self)
         a = menu.addAction("Remove from the list", self.remove_selected)
         a.setEnabled(self.queue.currentRow() not in self.running_indices)
+        menu.addAction("Remove finished songs", self.remove_finished).setEnabled(bool(self._finished_rows()))
         menu.exec(self.queue.mapToGlobal(pos))
 
     def _refresh_item(self, i: int):
@@ -853,7 +870,7 @@ class MainWindow(QMainWindow):
         self.thread = self.worker = self.current = None
         self._keep_awake(False)
         self.clock.stop()
-        left = [i for i in self.running_indices if self.songs[i].state in ("waiting", "running")]
+        left = [i for i in self.running_indices if i is not None and self.songs[i].state in ("waiting", "running")]
         self.running_indices = []
         self.cancel_btn.setEnabled(True)
         if left and not self._cancelled:    # added just as the last song finished

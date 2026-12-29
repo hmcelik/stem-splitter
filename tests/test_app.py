@@ -409,6 +409,51 @@ def test_removing_a_song_during_a_run_keeps_the_right_one_active(window):
     assert window.song_title.text() == "b"
 
 
+def test_remove_finished_songs_during_a_batch(monkeypatch, window, song, tmp_path):
+    import threading
+    songs = [song, *(song.with_name(n) for n in ("b.wav", "c.wav", "d.wav"))]
+    for p in songs[1:]:
+        p.write_bytes(song.read_bytes())
+    reached, go_on = threading.Event(), threading.Event()
+    fake = FakeSeparator()
+    monkeypatch.setattr(window.engine, "_get_separator", lambda *a: fake)
+    window._set_out_dir(tmp_path / "stems")
+    window.preset_cb.setCurrentIndex(window.preset_cb.findData("sw6"))
+    window.add_files(songs)
+
+    def wait_in_third_song():
+        if fake.chunks == 11:
+            reached.set()
+            go_on.wait(20)
+    fake.started = wait_in_third_song
+    window.start()
+    try:
+        wait_for(lambda: reached.is_set() and [s.state for s in window.songs] == ["done", "done", "running", "waiting"])
+        stems = [p for s in window.songs[:2] for p in s.result.stems.values()]
+        window.remove_finished()
+        assert [s.path.name for s in window.songs] == ["c.wav", "d.wav"]
+        assert window.queue.count() == 2 and window.shown is window.songs[window.queue.currentRow()]
+    finally:
+        go_on.set()
+    wait_for(lambda: window.worker is None)
+    assert [(s.path.name, s.state) for s in window.songs] == [("c.wav", "done"), ("d.wav", "done")]
+    assert [s.result.stems["vocals"].name for s in window.songs] == ["c - vocals.wav", "d - vocals.wav"]
+    window.remove_finished()
+    assert not window.songs and window.queue.count() == 0 and window.shown is None
+    assert all(p.exists() for p in [*songs, *stems])
+
+
+def test_remove_finished_keeps_the_other_songs_and_the_selection(window):
+    window.add_files([Path(f"{n}.wav") for n in "abcde"])
+    window.queue.setCurrentRow(3)
+    for i, state in enumerate(["done", "failed", "done", "new", "cancelled"]):
+        window.songs[i].state = state
+    shown = window.shown
+    window.remove_finished()
+    assert [s.path.stem for s in window.songs] == ["b", "d", "e"]
+    assert window.shown is shown and window.queue.currentRow() == 1
+
+
 def test_drop_reports_empty_and_partial_results(window, tmp_path):
     from unittest.mock import Mock
     from PySide6.QtCore import QMimeData, QUrl
