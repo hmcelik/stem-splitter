@@ -77,8 +77,8 @@ class StemMixer:
 def export_mix(paths: dict[str, Path], gains: dict[str, float], master: float, dest: Path, fmt: str,
                stopped: Callable[[], bool] = lambda: False) -> bool:
     """Write the mix with these levels to one file, at the sample rate of the stems if the format
-    has it. True when the format clipped it. `dest` only changes once the whole mix is written: not after an error, and
-    not when `stopped` ends it early with Cancelled."""
+    has it. True when the format clipped it. `dest` only changes once the whole mix is written: not
+    after an error, and not when `stopped` ends it early with Cancelled."""
     ext, subtype = eng.SAVE_FORMATS[fmt]
     options = {"bitrate_mode": "CONSTANT", "compression_level": 0} if fmt == eng.MP3 else {}
     clipped = False

@@ -1144,7 +1144,8 @@ class MainWindow(QMainWindow):
 
     def save_stem(self, t: Track):
         start = str(Path(self.settings.value("last_save_dir", str(Path.home()))) / t.path.name)
-        filters = "Same as source (*%s);;WAV 32-bit float (*.wav);;WAV 24-bit (*.wav);;FLAC 24-bit (*.flac);;%s (*.mp3)" % (t.path.suffix, eng.MP3)
+        filters = (f"Same as source (*{t.path.suffix});;WAV 32-bit float (*.wav);;WAV 24-bit (*.wav);;"
+                   f"FLAC 24-bit (*.flac);;{eng.MP3} (*.mp3)")
         dest, chosen = QFileDialog.getSaveFileName(self, f"Save {t.name}", start, filters)
         if not dest:
             return
