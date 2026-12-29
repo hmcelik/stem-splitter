@@ -29,6 +29,7 @@ from . import theme
 from .player import MASTER, Player, export_mix
 from .theme import SOFT, TEXT, font
 from .timeleft import TimeLeft
+from .update import UpdateCheck
 from .widgets import (
     AUDIO_EXT, SONG, Check, ComboBox, Fader, Meter, Overview, OverviewLoader, Ruler, SmallButton,
     SongList, Timeline, Track, TrackHeader, audio_paths, clock, long_clock, show_db,
@@ -227,6 +228,8 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(1040, 640)
         self.setAcceptDrops(True)
         self.settings = QSettings()
+        self.updates = UpdateCheck(self.settings, self)
+        self.updates.found.connect(self._on_update)
         self.engine = eng.Engine()
         self.songs: list[SongEntry] = []
         self.thread: QThread | None = None
@@ -494,7 +497,12 @@ class MainWindow(QMainWindow):
         self.device_label = label(soft=True, px=11)
         self.notice = Title(11, QFont.Normal); self.notice.setObjectName("soft")
         self.file_label = label(soft=True, px=11)
+        self.update_label = label(soft=True, px=11)
+        self.update_label.setTextFormat(Qt.RichText)
+        self.update_label.setOpenExternalLinks(True)
+        self.update_label.hide()
         lay.addWidget(self.device_label); lay.addSpacing(24); lay.addWidget(self.notice, 1); lay.addWidget(self.file_label)
+        lay.addSpacing(12); lay.addWidget(self.update_label)
         self.notice_timer = QTimer(self); self.notice_timer.setSingleShot(True)
         self.notice_timer.timeout.connect(lambda: self.notify(""))
         return w
@@ -521,6 +529,10 @@ class MainWindow(QMainWindow):
             self.addAction(a)
             return a
 
+        updates = act("Tell me about new versions", self._toggle_updates)
+        updates.setCheckable(True)
+        updates.setChecked(self.updates.enabled)
+        self.update_act = updates
         self.menu_actions = [
             act("Add songs…", self.pick_files, QKeySequence.Open),
             act("Open output folder", self.open_out_dir),
@@ -528,6 +540,7 @@ class MainWindow(QMainWindow):
             act("Show log", self.show_log, QKeySequence("Ctrl+L")),
             act("Report a problem", lambda: QDesktopServices.openUrl(QUrl(REPO + "/issues"))),
             act("Stem Splitter on GitHub", lambda: QDesktopServices.openUrl(QUrl(REPO))),
+            updates,
         ]
         if eng.IS_MAC:
             bar = self.menuBar()
@@ -538,6 +551,16 @@ class MainWindow(QMainWindow):
         for a in actions or self.menu_actions:
             menu.addAction(a) if a else menu.addSeparator()
         return menu
+
+    def _toggle_updates(self):
+        self.updates.set_enabled(self.update_act.isChecked())
+        self.update_label.hide()
+        self.updates.start()
+
+    def _on_update(self, version: str):
+        self.update_label.setText(f'<a href="{REPO}/releases/latest" style="color: {theme.ACCENT}">'
+                                  f'Version {version} is out</a>')
+        self.update_label.show()
 
     def show_log(self):
         self.log_window.show()
@@ -1374,6 +1397,7 @@ def main():
     theme.apply(app)
     w = MainWindow()
     w.show()
+    QTimer.singleShot(3000, w.updates.start)        # not while the window is still opening
     sys.exit(app.exec())
 
 

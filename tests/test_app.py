@@ -1124,6 +1124,84 @@ def test_save_a_stem_as_mp3(monkeypatch, window, tmp_path):
     assert eng.MP3 not in [window.format_cb.itemText(i) for i in range(window.format_cb.count())]
 
 
+@pytest.fixture
+def github(monkeypatch):
+    """Answers the question for the newest version. `answer` is (status, body), `asked` the requests."""
+    import http.server
+    import threading
+    from types import SimpleNamespace
+    from stemsplitter import update
+    state = SimpleNamespace(answer=(200, b'{"tag_name": "v99.0.0"}'), asked=[])
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            state.asked.append(dict(self.headers))
+            self.send_response(state.answer[0])
+            self.send_header("Content-Length", str(len(state.answer[1])))     # or Qt may ask twice
+            self.end_headers()
+            self.wfile.write(state.answer[1])
+
+        def log_message(self, *a):
+            pass
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(update, "LATEST", f"http://127.0.0.1:{server.server_port}/latest")
+    yield state
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_new_version_is_shown_and_asked_for_once_a_day(window, github):
+    window.updates.start()
+    wait_for(lambda: not window.update_label.isHidden())
+    assert "Version 99.0.0 is out" in window.update_label.text()
+    from PySide6.QtCore import Qt
+    assert window.update_label.textFormat() == Qt.RichText      # a link, not its code
+    assert "/hmcelik/stem-splitter/releases/latest" in window.update_label.text()
+    assert github.asked[0]["User-Agent"] == "StemSplitter"
+    assert github.asked[0]["Accept-Language"] == "en"           # not the user's
+
+    window.update_label.hide()
+    window.updates.start()                      # the same day: remembered, not asked again
+    assert not window.update_label.isHidden() and len(github.asked) == 1
+
+    window.update_act.trigger()                 # turned off
+    window.settings.setValue("update_asked", 0)
+    window.updates.start()
+    until = time.monotonic() + 0.3
+    wait_for(lambda: time.monotonic() > until)
+    assert window.update_label.isHidden() and len(github.asked) == 1
+    window.update_act.trigger()                 # and on again, a day later
+    wait_for(lambda: len(github.asked) == 2)
+    assert not window.update_label.isHidden()
+
+
+@pytest.mark.parametrize("answer", [
+    (200, b'{"tag_name": "v0.0.1"}'), (200, b'{"tag_name": "<b>new</b>"}'), (200, b'{"tag_name": 5}'),
+    (200, b"[]"), (200, b"not json"), (403, b'{"tag_name": "v99.0.0"}'),
+], ids=["older", "odd name", "number", "list", "no json", "refused"])
+def test_no_note_without_a_newer_version(window, github, answer):
+    github.answer = answer
+    window.updates.start()
+    wait_for(lambda: window.settings.value("update_asked"))
+    assert window.update_label.isHidden()
+
+
+def test_update_check_is_silent_offline_and_tries_again(monkeypatch, window, github):
+    from stemsplitter import update
+    online = update.LATEST
+    monkeypatch.setattr(update, "LATEST", "http://127.0.0.1:1/latest")
+    replies = []
+    on_reply = window.updates._on_reply
+    monkeypatch.setattr(window.updates, "_on_reply", lambda r: (on_reply(r), replies.append(r)))
+    window.updates.start()
+    wait_for(lambda: replies)
+    assert window.update_label.isHidden() and not window.notice.text()
+    monkeypatch.setattr(update, "LATEST", online)
+    window.updates.start()
+    wait_for(lambda: not window.update_label.isHidden())
+
+
 def test_m4a_original_plays_as_a_decoded_copy(window, tmp_path):
     import subprocess
     from stemsplitter.widgets import Track

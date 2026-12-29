@@ -38,7 +38,7 @@
 </p>
 
 - **Up to 13 stems.** Six main stems, plus optional splits into lead and backing vocals, dry vocal and reverb, and the separate drums of the kit.
-- **Private.** Songs are processed on your computer and never uploaded. No account and no limits.
+- **Private.** Songs are processed on your computer and never uploaded. No account and no limits. Once a day the app asks GitHub whether a new version is out, and you can turn that off in the menu.
 - **Made for production.** Stems are lossless 32-bit float at the song's own sample rate and level, so with the leftover kept they add back up to the mix being separated.
 - **Strong open models.** BS-RoFormer, Mel-RoFormer, MDX23C and HTDemucs, with a choice of vocal model.
 - **Listen before you export.** All stems play in sync, with mute, solo, levels, meters and a loop.
