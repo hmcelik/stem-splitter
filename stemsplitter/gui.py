@@ -243,7 +243,7 @@ class MainWindow(QMainWindow):
         self._at = 0.0                              # playhead, seconds
         self._copy_dir: dict[Path, tempfile.TemporaryDirectory] = {}   # song -> folder of its decoded copy
         self._copy_file: dict[Path, Path | None] = {}                  # song -> decoded copy (None: failed)
-        self._exporting: SongEntry | None = None    # its mix is being written
+        self._exporting: SongEntry | None = None    # a file is being saved from its stems
         self._export_thread: threading.Thread | None = None
         self._export_stop = threading.Event()
         self.timeline = Timeline(self)
@@ -255,7 +255,7 @@ class MainWindow(QMainWindow):
         self.player.playing.connect(self._on_playing)
         self.player.failed.connect(self.notify)
         self._decoded.connect(self._on_decoded)
-        self._mix_exported.connect(self._on_mix_exported)
+        self._exported.connect(self._on_exported)
         self.timeline.seek.connect(self.player.seek)
         self.timeline.changed.connect(self._sync_scroll)
         self.timeline.loop_changed.connect(self._on_loop)
@@ -929,7 +929,7 @@ class MainWindow(QMainWindow):
         busy = self.queue.currentRow() in self.running_indices
         mixing = bool(s and s.result) and not busy
         self.export_mix_act.setEnabled(not self._exporting)
-        self.export_mix_act.setText("Exporting the mix…" if self._exporting else "Mix as one file…")
+        self.export_mix_act.setText("Saving a file…" if self._exporting else "Mix as one file…")
         self.export_btn.setEnabled(mixing); self.open_folder_btn.setEnabled(mixing)
         self.remove_btn.setEnabled(bool(s) and not busy)
         for b in (self.play_btn, self.start_btn, self.loop_btn):
@@ -1144,7 +1144,7 @@ class MainWindow(QMainWindow):
 
     def save_stem(self, t: Track):
         start = str(Path(self.settings.value("last_save_dir", str(Path.home()))) / t.path.name)
-        filters = "Same as source (*%s);;WAV 32-bit float (*.wav);;WAV 24-bit (*.wav);;FLAC 24-bit (*.flac)" % t.path.suffix
+        filters = "Same as source (*%s);;WAV 32-bit float (*.wav);;WAV 24-bit (*.wav);;FLAC 24-bit (*.flac);;%s (*.mp3)" % (t.path.suffix, eng.MP3)
         dest, chosen = QFileDialog.getSaveFileName(self, f"Save {t.name}", start, filters)
         if not dest:
             return
@@ -1153,6 +1153,9 @@ class MainWindow(QMainWindow):
         fmt = None if chosen.startswith("Same") else chosen.split(" (")[0]
         dest = self._with_extension(dest, fmt, source_ext=t.path.suffix)
         if not dest:
+            return
+        if fmt == eng.MP3:
+            self._export({t.name: t.path}, {}, 1.0, dest, fmt, t.name)
             return
         try:
             if fmt:
@@ -1167,7 +1170,7 @@ class MainWindow(QMainWindow):
         except Exception as e:
             QMessageBox.critical(self, "The stem wasn't saved", str(e))
 
-    _mix_exported = Signal(object, bool, object)    # file, clipped, Exception or None (from export_mix)
+    _exported = Signal(object, str, bool, object)   # file, what it is, clipped, Exception or None
 
     def export_mix(self):
         """Save what the player plays as one file."""
@@ -1179,7 +1182,7 @@ class MainWindow(QMainWindow):
             self.notify("Nothing to export: every track is silent")
             return
         start = str(Path(self.settings.value("last_save_dir", str(Path.home()))) / f"{s.path.stem} - mix.wav")
-        filters = ";;".join(f"{name} (*.{ext})" for name, (ext, _) in eng.OUTPUT_FORMATS.items())
+        filters = ";;".join(f"{name} (*.{ext})" for name, (ext, _) in eng.SAVE_FORMATS.items())
         dest, chosen = QFileDialog.getSaveFileName(self, "Export the mix", start, filters)
         if not dest:
             return
@@ -1192,6 +1195,14 @@ class MainWindow(QMainWindow):
         if dest.exists() and any(p.exists() and dest.samefile(p) for p in sources):
             QMessageBox.warning(self, "Choose another name", f"{dest.name} is the song or one of its stems.")
             return
+        self._export(paths, gains, master, dest, fmt, "mix")
+
+    def _export(self, paths: dict[str, Path], gains: dict[str, float], master: float, dest: Path, fmt: str,
+                what: str):
+        """Write one file in the background."""
+        if self._exporting:
+            self.notify("Another file is still being saved. Try again in a moment")
+            return
 
         def work():     # takes a few seconds; the window stays responsive meanwhile
             clipped, error = False, None
@@ -1200,23 +1211,23 @@ class MainWindow(QMainWindow):
             except eng.Cancelled:
                 return                          # the window is closing
             except Exception as e:
-                logging.exception("Could not export the mix to %s", dest)
+                logging.exception("Could not export the %s to %s", what, dest)
                 error = e
-            self._mix_exported.emit(dest, clipped, error)
+            self._exported.emit(dest, what, clipped, error)
 
-        self._exporting = s
+        self._exporting = self.shown
         self._refresh_buttons()
-        self.notify("Exporting the mix…")
+        self.notify(f"Saving {dest.name}…")
         self._export_thread = threading.Thread(target=work, daemon=True)
         self._export_thread.start()
 
-    def _on_mix_exported(self, dest: Path, clipped: bool, error: Exception | None):
+    def _on_exported(self, dest: Path, what: str, clipped: bool, error: Exception | None):
         self._exporting = None
         self._refresh_buttons()
         if error:
-            QMessageBox.critical(self, "The mix wasn't exported", str(error))
+            QMessageBox.critical(self, "The file wasn't saved", str(error))
         else:
-            self.notify(f"Saved {dest.name}" + (f". {eng.clipping_warning(['mix'])}" if clipped else ""))
+            self.notify(f"Saved {dest.name}" + (f". {eng.clipping_warning([what])}" if clipped else ""))
 
     def open_song_folder(self):
         if self.shown and self.shown.result:

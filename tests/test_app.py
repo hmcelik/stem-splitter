@@ -1084,6 +1084,46 @@ def test_export_mix_clips_only_fixed_point_and_leaves_nothing_half_written(tmp_p
     assert dest.read_bytes() == before and list(dest.parent.iterdir()) == [dest]
 
 
+@pytest.mark.parametrize("rate, saved", [(44100, 44100), (48000, 48000), (96000, 48000), (88200, 44100), (22050, 44100)])
+def test_mix_as_mp3_keeps_the_sound_and_length_at_any_rate(tmp_path, rate, saved):
+    from stemsplitter.player import export_mix
+    n = rate * 3 + 7
+    tone = 0.4 * np.sin(2 * np.pi * 440 * np.arange(n) / rate).astype(np.float32)
+    stems = {}
+    for name, x in (("a", np.stack([tone, 0 * tone], 1)), ("b", np.stack([0 * tone, tone / 2], 1))):
+        stems[name] = tmp_path / f"{name}.wav"
+        sf.write(str(stems[name]), x, rate, subtype="FLOAT")
+    dest = tmp_path / "mix.mp3"
+    assert export_mix(stems, {}, 1.0, dest, eng.MP3) is False
+    data, sr = sf.read(str(dest), dtype="float32")
+    assert sr == saved and sf.info(str(dest)).format == "MP3"
+    assert abs(len(data) - n * saved / rate) <= 1
+    assert dest.stat().st_size * 8 / 3 > 300_000        # bits per second
+    expected = 0.4 * np.sin(2 * np.pi * 440 * np.arange(len(data)) / saved)
+    middle = slice(saved // 2, -saved // 2)             # in time with the stems, left and right in place
+    np.testing.assert_allclose(data[middle], np.stack([expected, expected / 2], 1)[middle], atol=0.01)
+    assert export_mix(stems, {"a": 4.0}, 1.0, dest, eng.MP3) is True
+
+
+def test_save_a_stem_as_mp3(monkeypatch, window, tmp_path):
+    from PySide6.QtWidgets import QFileDialog
+    from stemsplitter.widgets import Track
+    stem = tmp_path / "song - vocals.wav"
+    sf.write(str(stem), np.full((48000, 1), 1.2, np.float32), 48000, subtype="FLOAT")
+    offered = []
+
+    def choose(parent, title, start, filters):
+        offered.extend(filters.split(";;"))
+        return str(tmp_path / "vocals.wav"), offered[-1]
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", choose)
+    window.save_stem(Track(window.timeline, "vocals", stem))
+    wait_for(lambda: window.notice.text().startswith("Saved vocals.mp3"))
+    assert offered[-1] == f"{eng.MP3} (*.mp3)"
+    assert "Clipped in the saved format: vocals" in window.notice.text()
+    assert sf.info(str(tmp_path / "vocals.mp3")).frames == 48000
+    assert eng.MP3 not in [window.format_cb.itemText(i) for i in range(window.format_cb.count())]
+
+
 def test_m4a_original_plays_as_a_decoded_copy(window, tmp_path):
     import subprocess
     from stemsplitter.widgets import Track

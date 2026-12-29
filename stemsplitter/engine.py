@@ -160,11 +160,16 @@ OUTPUT_FORMATS = {
     "WAV 16-bit": ("wav", "PCM_16"),
 }
 
+# Saved copies can be MP3 as well. Stems aren't split to it: they'd no longer add up to the song.
+MP3 = "MP3 320 kbit/s"
+SAVE_FORMATS = {**OUTPUT_FORMATS, MP3: ("mp3", "MPEG_LAYER_III")}
+MP3_RATES = (32000, 44100, 48000)       # the ones that MP3 can use at 320 kbit/s
+
 AUDIO_EXT = {".wav", ".flac", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".aif", ".aiff", ".wma", ".alac"}
 
 _AUDIO_EXTENSIONS = {
     ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".aiff", ".aif", ".wma",
-    *(f".{e}" for e, _ in OUTPUT_FORMATS.values()),
+    *(f".{e}" for e, _ in SAVE_FORMATS.values()),
 }
 
 
@@ -273,7 +278,14 @@ def fit_length(x: np.ndarray, n: int) -> np.ndarray:
 
 def output_path(path: Path, fmt: str) -> Path:
     """The path with the extension of the format: what write_audio() will write."""
-    return with_audio_extension(path, "." + OUTPUT_FORMATS[fmt][0])
+    return with_audio_extension(path, "." + SAVE_FORMATS[fmt][0])
+
+
+def save_rate(sr: int, fmt: str) -> int:
+    """The sample rate to save in this format: the song's own, unless MP3 doesn't have it."""
+    if fmt != MP3 or sr in MP3_RATES:
+        return sr
+    return 44100 if sr < 44100 or sr % 44100 == 0 else 48000
 
 
 def with_audio_extension(path: Path, ext: str) -> Path:
@@ -292,7 +304,7 @@ def with_audio_extension(path: Path, ext: str) -> Path:
 
 def will_clip(x: np.ndarray, fmt: str) -> bool:
     """True when writing x in fmt would clip samples above full scale."""
-    _, subtype = OUTPUT_FORMATS[fmt]
+    _, subtype = SAVE_FORMATS[fmt]
     return subtype != "FLOAT" and x.size > 0 and float(np.max(np.abs(x))) > 1.0
 
 
