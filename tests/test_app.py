@@ -428,6 +428,25 @@ def test_removing_a_song_during_a_run_keeps_the_right_one_active(window):
     assert window.song_title.text() == "b"
 
 
+@pytest.mark.parametrize("in_front, cancelled, alerts", [(False, False, 1), (True, False, 0), (False, True, 0)],
+                         ids=["in another program", "window in front", "cancelled"])
+def test_alert_once_when_the_batch_is_finished(monkeypatch, window, song, tmp_path, in_front, cancelled, alerts):
+    from stemsplitter.gui import QApplication
+    second = song.with_name("b.wav")
+    second.write_bytes(song.read_bytes())
+    seen = []
+    monkeypatch.setattr(QApplication, "activeWindow", lambda: window if in_front else None)
+    monkeypatch.setattr(QApplication, "alert", lambda w, *a: seen.append((w, [s.state for s in window.songs])))
+    monkeypatch.setattr(window.engine, "_get_separator", lambda *a: FakeSeparator())
+    window._set_out_dir(tmp_path / "stems")
+    window.add_files([song, second])
+    window.start()
+    if cancelled:
+        window.cancel()
+    wait_for(lambda: window.worker is None)
+    assert seen == [(window, ["done", "done"])] * alerts
+
+
 def test_remove_finished_songs_during_a_batch(monkeypatch, window, song, tmp_path):
     import threading
     songs = [song, *(song.with_name(n) for n in ("b.wav", "c.wav", "d.wav"))]

@@ -883,6 +883,8 @@ class MainWindow(QMainWindow):
         if self.shown and any(self.songs[i] is self.shown for i in left):
             self.show_song(self.queue.currentRow())
         self._refresh_buttons()
+        if not self._cancelled and not QApplication.activeWindow():     # in another program meanwhile
+            QApplication.alert(self)        # flashes the taskbar button or bounces the Dock icon
 
     # -- selected song ----------------------------------------------------------------
     def show_song(self, i: int):
