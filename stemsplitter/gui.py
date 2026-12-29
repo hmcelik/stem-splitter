@@ -734,8 +734,10 @@ class MainWindow(QMainWindow):
 
     def _assign_folder(self, song: SongEntry):
         """Give every song its own folder, also when two songs share a name (a.wav and a.mp3)
-        or an earlier session left stems there."""
-        if song.folder and song.folder.parent == self.out_dir:
+        or an earlier session left stems there. Splitting a song again replaces its stems, or gets
+        another folder when the options now give different ones."""
+        if (song.folder and song.folder.parent == self.out_dir
+                and not eng.would_mix_stems(self._make_job(song.path, song.folder))):
             return
         taken = {str(s.folder).lower() for s in self.songs if s.folder}
         song.folder = self.out_dir / eng.folder_name(song.path, lambda name: (

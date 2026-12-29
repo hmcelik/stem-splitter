@@ -669,6 +669,57 @@ def test_command_line_keeps_songs_with_the_same_name_apart(monkeypatch, song, tm
     assert sf.info(str(out / "song" / "song - vocals.wav")).frames == 48000 * SECONDS
 
 
+def test_command_line_does_not_mix_stems_of_different_runs(monkeypatch, song, tmp_path):
+    monkeypatch.setattr(eng.Engine, "_get_separator", lambda *a: FakeSeparator())
+    out = tmp_path / "out"
+    six, two = ["-p", "sw6"], ["-p", "vox2", "-f", "FLAC 24-bit"]
+    for options in (six, two, two, six):
+        assert eng.main([str(song), "-o", str(out), *options]) == 0
+    assert {d.name: sorted(p.name for p in d.iterdir()) for d in out.iterdir()} == {
+        "song": sorted(f"song - {s}.wav" for s in FakeSeparator.stems),
+        "song (2)": ["song - instrumental.flac", "song - vocals.flac"]}
+
+
+@pytest.mark.parametrize("failing", ["write", "move", "cancel"])
+def test_a_failed_second_split_leaves_the_first_stems_alone(monkeypatch, song, tmp_path, failing):
+    e = make_engine(monkeypatch, FakeSeparator())
+    out = tmp_path / "out"
+    e.run(eng.Job(song, out, preset="sw6"))
+    (out / "notes.txt").write_text("mine")
+    before = {p.name: p.read_bytes() for p in out.iterdir()}
+
+    calls = []
+
+    def fail_at_the_fourth(real):
+        def call(*args, **kwargs):
+            calls.append(args)
+            if len(calls) == 4:
+                if failing != "cancel":
+                    raise OSError(28, "No space left on device")
+                e.cancel()
+            return real(*args, **kwargs)
+        return call
+
+    target = (eng, "_move") if failing == "move" else (eng, "write_audio")
+    monkeypatch.setattr(*target, fail_at_the_fourth(getattr(*target)))
+    x, sr = sf.read(str(song))
+    sf.write(str(song), x / 2, sr, subtype="FLOAT")         # so that every new stem differs
+    fresh = tmp_path / "fresh"
+    with pytest.raises((OSError, eng.Cancelled)):
+        e.run(eng.Job(song, out, preset="sw6"))
+    assert {p.name: p.read_bytes() for p in out.iterdir()} == before
+
+    calls.clear()
+    with pytest.raises((OSError, eng.Cancelled)):
+        e.run(eng.Job(song, fresh, preset="sw6"))
+    assert not fresh.exists()                               # nor an empty folder
+
+    e.run(eng.Job(song, out, preset="sw6"))                 # the next try replaces all of them
+    after = {p.name: p.read_bytes() for p in out.iterdir()}
+    assert after.keys() == before.keys()
+    assert [name for name in after if after[name] == before[name]] == ["notes.txt"]
+
+
 @pytest.mark.parametrize("options", [
     {}, {"preset": "sw6", "residual": "file"}, {"preset": "vox2", "dereverb": True},
     {"split_vocals": True, "dereverb": True}, {"split_vocals": True, "dereverb": True, "keep_full": False},
@@ -768,6 +819,28 @@ def test_every_song_keeps_its_mix_until_it_is_split_again(window, song, tmp_path
 
     split(0, "second")
     assert mix() == fresh
+
+
+def test_splitting_again_does_not_mix_stems(monkeypatch, window, song, tmp_path):
+    fake = FakeSeparator()
+    monkeypatch.setattr(window.engine, "_get_separator", lambda *a: fake)
+    window._set_out_dir(tmp_path / "stems")
+    window.add_files([song])
+
+    def split(preset):
+        window.preset_cb.setCurrentIndex(window.preset_cb.findData(preset))
+        window.start()
+        wait_for(lambda: window.songs[0].state == "done" and not window.running_indices)
+        stems = list(window.songs[0].result.stems.values())
+        folder = stems[0].parent
+        assert sorted(folder.iterdir()) == sorted(stems)        # nothing else is in there
+        assert [t.path for t in window.tracks[1:]] == stems
+        return folder.name
+
+    assert split("sw6") == "song"
+    assert split("sw6") == "song"           # the same stems again: replaced
+    assert split("vox2") == "song (2)"
+    assert len(list((tmp_path / "stems" / "song").iterdir())) == 6
 
 
 def test_cancelling_a_second_split_keeps_the_first_stems(monkeypatch, window, song, tmp_path):

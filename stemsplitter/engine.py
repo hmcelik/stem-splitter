@@ -17,6 +17,9 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
+import uuid
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -228,6 +231,23 @@ def expected_stems(job: Job) -> tuple[list[str], set[str]]:
     return names, full
 
 
+def stem_path(job: Job, name: str) -> Path:
+    return output_path(job.output_dir / f"{job.input_path.stem} - {name}", job.output_format)
+
+
+def would_mix_stems(job: Job) -> bool:
+    """True when the job's folder has stems of this song that the job wouldn't replace, because
+    they were split with other options. They would stay there next to the new ones."""
+    new = {stem_path(job, name).name.lower() for name in expected_stems(job)[0]}
+    endings = tuple(f".{ext}" for ext, _ in OUTPUT_FORMATS.values())
+    start = f"{job.input_path.stem} - ".lower()
+    try:
+        names = [p.name.lower() for p in job.output_dir.iterdir()]
+    except OSError:                 # not there yet, or no folder: found out when writing
+        return False
+    return any(n.startswith(start) and n.endswith(endings) and n not in new for n in names)
+
+
 def folder_name(song: Path, in_use: Callable[[str], bool]) -> str:
     """A name for the folder with this song's stems, numbered when the plain one is in use."""
     name, n = song.stem, 2
@@ -327,6 +347,50 @@ def write_audio(path: Path, x: np.ndarray, sr: int, fmt: str) -> Path:
         data = np.clip(data, -1.0, 1.0)
     sf.write(str(path), data, sr, subtype=subtype, format=ext.upper())
     return path
+
+
+def _move(src: Path, dst: Path):
+    """Rename a file. Virus scanners on Windows can hold a new one for a moment, so try again."""
+    for wait in (0.1, 0.3, 1.0):
+        try:
+            return os.replace(src, dst)
+        except PermissionError:
+            if not IS_WINDOWS:
+                raise
+            time.sleep(wait)
+    os.replace(src, dst)
+
+
+@contextmanager
+def replacing_files(folder: Path):
+    """Gives a temporary folder. The files written there move to `folder` together at the end,
+    in place of those with the same name. If anything goes wrong, `folder` stays as it was."""
+    is_new = not folder.exists()
+    # Inside the folder, so that it's on the same disk and moving takes no time or space. Not made
+    # by tempfile: on Windows its folders are private, and moved files would stay private.
+    tmp = folder / f".{uuid.uuid4().hex[:8]}"
+    old = tmp / "old"
+    tmp.mkdir(parents=True)
+    moved: list[tuple[Path, Path]] = []
+    try:
+        yield tmp
+        names = [p.name for p in tmp.iterdir()]
+        old.mkdir()
+        for name in names:
+            steps = [(folder / name, old / name)] if (folder / name).exists() else []
+            for src, dst in steps + [(tmp / name, folder / name)]:
+                _move(src, dst)
+                moved.append((src, dst))
+    except BaseException:
+        for src, dst in reversed(moved):
+            with suppress(OSError):     # put back as many as possible
+                _move(dst, src)
+        shutil.rmtree(tmp, ignore_errors=True)
+        if is_new:
+            with suppress(OSError):     # something else was put there
+                folder.rmdir()
+        raise
+    shutil.rmtree(tmp, ignore_errors=True)
 
 
 def db(x: float) -> float:
@@ -538,8 +602,6 @@ class Engine:
             self._replace(layout, arrays, "drums", pieces, job.keep_full)
 
         prog(0.92, "Writing stems")
-        job.output_dir.mkdir(parents=True, exist_ok=True)
-        base = job.input_path.stem
         result = Result(sample_rate=sr)
 
         # Back to the original sample rate and level.
@@ -560,16 +622,19 @@ class Engine:
             native["residual"] = residual
             layout.append(("residual", "leaf"))
 
-        for name, kind in layout:
-            s = native[name]
-            if orig_channels == 1:
-                s = s.mean(axis=0, keepdims=True)
-            if will_clip(s, job.output_format):
-                result.clipped.append(name)
-            out = write_audio(job.output_dir / f"{base} - {name}", s, sr, job.output_format)
-            result.stems[name] = out
-            if kind == "full":
-                result.full_stems.add(name)
+        with replacing_files(job.output_dir) as tmp:
+            for name, kind in layout:
+                self._check_cancel()
+                s = native[name]
+                if orig_channels == 1:
+                    s = s.mean(axis=0, keepdims=True)
+                if will_clip(s, job.output_format):
+                    result.clipped.append(name)
+                out = stem_path(job, name)
+                write_audio(tmp / out.name, s, sr, job.output_format)
+                result.stems[name] = out
+                if kind == "full":
+                    result.full_stems.add(name)
         prog(1.0, "Done")
         return result
 
@@ -846,13 +911,18 @@ def main(argv=None):
     used: set[str] = set()
     try:
         for inp in inputs:
-            # Songs in one run may share a name. A later run of the same command overwrites.
             parent = a.output or inp.parent / "stems"
-            out = parent / folder_name(inp, lambda name: str(parent / name).lower() in used)
-            used.add(str(out).lower())
-            job = Job(inp, out, a.preset, a.vocal_model, a.quality, a.format, a.residual,
+            job = Job(inp, parent, a.preset, a.vocal_model, a.quality, a.format, a.residual,
                       split_vocals=a.split_vocals, dereverb=a.dereverb, split_drums=a.split_drums,
                       keep_full=not a.no_full, precision="fp16" if a.fp16 else "fp32")
+
+            # Songs in one run may share a name. A later run of the same command overwrites,
+            # one that gives other stems gets another folder.
+            def in_use(name: str) -> bool:
+                job.output_dir = parent / name
+                return str(job.output_dir).lower() in used or would_mix_stems(job)
+            job.output_dir = parent / folder_name(inp, in_use)
+            used.add(str(job.output_dir).lower())
             try:
                 res = eng.run(job, lambda f, m: print(f"[{f*100:5.1f}%] {m}", flush=True))
             except Exception as e:      # one bad file shouldn't stop the songs after it
