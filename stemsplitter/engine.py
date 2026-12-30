@@ -603,6 +603,12 @@ class Engine:
     def cancel(self):
         self._cancel.set()
 
+    def release(self):
+        """Drop the loaded model and give its memory back. The next split loads it again.
+        Not while a song is being split."""
+        self._sep = self._loaded_key = None
+        self._free_gpu()
+
     @staticmethod
     def gpu() -> tuple[str, float]:
         """(kind, memory in GB) of the GPU the models will run on. Kind is "cuda", "mps"
@@ -912,8 +918,7 @@ class Engine:
             log.error("%s failed\n%s", model_file, traceback.format_exc())
         # Only here, after the except block, nothing holds on to what the model had in memory.
         # Without this, the next song would run out of memory too.
-        self._sep = self._loaded_key = None
-        self._free_gpu()
+        self.release()
         raise RuntimeError(problem)
 
     @classmethod

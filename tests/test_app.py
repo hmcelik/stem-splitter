@@ -1455,6 +1455,33 @@ def test_export_all_checks_every_conflict_before_copying(window, tmp_path, monke
     assert all((dest / name).read_bytes() == b"new" for name in stems)
 
 
+def test_the_model_is_dropped_some_time_after_a_batch(monkeypatch, window, song, tmp_path):
+    active, freed = [], []
+
+    def separator(engine, *a):
+        active.append(window.idle_timer.isActive())
+        engine._sep = engine._sep or FakeSeparator()
+        return engine._sep
+    monkeypatch.setattr(eng.Engine, "_get_separator", separator)
+    window._set_out_dir(tmp_path / "stems")
+    window.preset_cb.setCurrentIndex(window.preset_cb.findData("sw6"))
+    window.add_files([song])
+    window.start()
+    wait_for(lambda: window.songs[0].state == "done" and not window.running_indices)
+    first = window.engine._sep
+    assert first and window.idle_timer.isActive()       # kept for a while, for another song
+
+    window.start()
+    assert not window.idle_timer.isActive()             # never in the middle of a split
+    wait_for(lambda: len(active) == 2 and not window.running_indices)
+    assert window.engine._sep is first and active == [False, False]
+
+    monkeypatch.setattr(eng.Engine, "_free_gpu", staticmethod(lambda: freed.append(window.engine._sep)))
+    window.idle_timer.start(0)
+    wait_for(lambda: freed)
+    assert freed == [None] and window.engine._loaded_key is None
+
+
 def test_export_mix_writes_what_the_player_plays(monkeypatch, window, song, tmp_path):
     from PySide6.QtWidgets import QFileDialog, QMessageBox
     monkeypatch.setattr(window.engine, "_get_separator", lambda *a: FakeSeparator())

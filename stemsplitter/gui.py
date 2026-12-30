@@ -281,6 +281,10 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._restore_settings()
         self.device_label.setText(eng.Engine.device_info())
+        # A loaded model fills much of the graphics memory, which games and other music software need.
+        self.idle_timer = QTimer(self); self.idle_timer.setSingleShot(True)
+        self.idle_timer.setInterval(3 * 60 * 1000)
+        self.idle_timer.timeout.connect(self.engine.release)
         self.clock = QTimer(self)
         self.clock.setInterval(1000)
         self.clock.timeout.connect(self._show_progress)
@@ -799,6 +803,7 @@ class MainWindow(QMainWindow):
     def _launch(self, todo: list[int]):
         self.running_indices = todo
         self._cancelled = False
+        self.idle_timer.stop()
         self._keep_awake(True)
         self.thread = QThread(self)
         self.worker = Worker(self.engine, [self.songs[i].job for i in todo])
@@ -928,6 +933,7 @@ class MainWindow(QMainWindow):
         if left and not self._cancelled:    # added just as the last song finished
             self._launch(left)
             return
+        self.idle_timer.start()
         for i in left:
             self._not_split(self.songs[i])
         self.queue.viewport().update()
