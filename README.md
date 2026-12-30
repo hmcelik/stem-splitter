@@ -155,6 +155,8 @@ python -m stemsplitter.engine "C:\Music\song.flac" -p max6 -q High --residual fi
 python -m stemsplitter.engine "C:\Music\album\*.flac" -p sw6 --split-vocals --split-drums --dereverb
 ```
 
+Passing a folder includes its subfolders, with songs in each folder picked by name before descending. Subfolders named `stems` and the specified `--output` folder are excluded from the search.
+
 On a Mac, the installed app has the same command line:
 
 ```sh
