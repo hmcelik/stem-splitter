@@ -224,7 +224,6 @@ class Job:
     quality: str = "High"
     output_format: str = "WAV 32-bit float"
     residual: str = "none"          # "none" | "file" | "other"  (what to do with mix - sum(stems))
-    use_directml: bool = False
     precision: str = "fp32"         # "fp32" | "fp16" (fp16 only applies on NVIDIA and Apple GPUs)
     # extra splits
     split_vocals: bool = False      # vocals -> lead vocals + backing vocals
@@ -635,11 +634,6 @@ class Engine:
                 return f"CUDA - {torch.cuda.get_device_name(0)} ({gb:.0f} GB)"
             if kind == "mps":
                 return f"Apple GPU - {_mac_chip()} ({gb:.0f} GB shared memory)"
-            try:
-                import torch_directml  # noqa: F401
-                return "DirectML GPU"
-            except ImportError:
-                pass
             return "CPU (slow)" if IS_MAC else "CPU (slow - an NVIDIA GPU is strongly recommended)"
         except Exception as e:  # pragma: no cover
             return f"unknown ({e})"
@@ -864,7 +858,7 @@ class Engine:
     def _precision_flags(cls, job: Job, model_file: str) -> tuple[bool, bool]:
         """(use_native_fp16, use_autocast) for this model."""
         kind = cls.gpu()[0]
-        if job.precision != "fp16" or job.use_directml or not kind:
+        if job.precision != "fp16" or not kind:
             return False, False
         if model_file in NON_ROFORMER_MODELS:
             return False, kind == "cuda"     # mixed precision
@@ -875,17 +869,8 @@ class Engine:
         _patch_audio_separator()
         from audio_separator.separator import Separator
 
-        if not job.use_directml:
-            # AMD / Intel GPUs on Windows: use DirectML automatically when installed and no CUDA.
-            try:
-                import torch
-                if not torch.cuda.is_available():
-                    import torch_directml  # noqa: F401
-                    job.use_directml = True
-            except ImportError:
-                pass
         native_fp16, autocast = self._precision_flags(job, model_file)
-        key = (overlap, shifts, job.use_directml, native_fp16, autocast)
+        key = (overlap, shifts, native_fp16, autocast)
         if self._sep is None or self._sep_key != key:
             if self._sep is not None:
                 self._sep = None
@@ -904,13 +889,12 @@ class Engine:
                 use_soundfile=True,
                 use_autocast=autocast,
                 use_native_fp16=native_fp16,
-                use_directml=job.use_directml,
                 mdxc_params={"segment_size": 256, "override_model_segment_size": False,
                              "batch_size": 1, "overlap": overlap, "pitch_shift": 0},
                 demucs_params={"segment_size": "Default", "shifts": shifts,
                                "overlap": 0.25, "segments_enabled": True},
             )
-            if not self.gpu()[0] and not job.use_directml:
+            if not self.gpu()[0]:
                 self._sep.torch_device = self._sep.torch_device_cpu     # STEMSPLITTER_DEVICE=cpu
             self._sep_key = key
             self._loaded_key = None

@@ -60,7 +60,6 @@ goto :check
 :nogpu
 echo No NVIDIA GPU detected - using CPU PyTorch.
 echo Separation will work but is slow ^(several minutes per song^).
-echo For an AMD/Intel GPU run:  .venv\Scripts\pip install torch-directml
 
 :check
 echo.

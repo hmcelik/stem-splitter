@@ -5,6 +5,7 @@ import sys
 import time
 import weakref
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -889,6 +890,26 @@ def test_a_full_disk_is_noticed_first(monkeypatch, tmp_path, channels, options, 
     space.free += 1
     stems = e.run(eng.Job(song, out, **options)).stems
     assert frames * needed <= sum(p.stat().st_size for p in stems.values()) < frames * needed * 1.1
+
+
+def test_directml_is_not_used(monkeypatch, tmp_path):
+    # The models don't run on AMD and Intel GPUs through DirectML, even when it's installed.
+    used = {}
+
+    def make_separator(**options):
+        used.update(options)
+        return SimpleNamespace(torch_device="privateuseone", torch_device_cpu="cpu")
+
+    nothing = SimpleNamespace(is_available=lambda: False)
+    torch = SimpleNamespace(cuda=nothing, backends=SimpleNamespace(mps=nothing))
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(sys.modules, "torch_directml", SimpleNamespace(is_available=lambda: True))
+    monkeypatch.setitem(sys.modules, "audio_separator", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "audio_separator.separator", SimpleNamespace(Separator=make_separator))
+    monkeypatch.setattr(eng, "_patch_audio_separator", lambda: None)
+    assert eng.Engine.device_info().startswith("CPU")
+    sep = eng.Engine()._get_separator(eng.Job(Path("a.wav"), tmp_path), 4, 1, eng.SW_6STEM)
+    assert not used.get("use_directml") and sep.torch_device == "cpu"
 
 
 class FailsOnce(FakeSeparator):

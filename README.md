@@ -174,7 +174,7 @@ The [wiki](https://github.com/hmcelik/stem-splitter/wiki) has a full guide and m
 - **`No module named …`:** run `setup.bat` again. It only installs what's missing.
 - **GPU out of memory:** switch **Precision** to FP16 and close other GPU-heavy apps (browsers and games use VRAM too).
 - **Very slow on an NVIDIA GPU:** the same helps here, and so does *Fast* or *Standard* quality.
-- **AMD / Intel GPU:** run `.venv\Scripts\pip install torch-directml`. The app picks DirectML up automatically.
+- **AMD / Intel GPU on Windows:** these aren't used, and songs are split on the CPU. The models this app uses don't run on them through DirectML, so installing `torch-directml` doesn't help.
 - **Model download fails:** check access to github.com and huggingface.co. Models are stored in `%LOCALAPPDATA%\StemSplitter\models` on Windows and `~/Library/Application Support/StemSplitter/models` on a Mac.
 
 ## Contributing
