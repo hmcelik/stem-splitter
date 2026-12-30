@@ -322,6 +322,14 @@ def test_missing_song_gets_a_short_message(tmp_path):
     assert str(err.value) == "gone.wav can't be found. Was it moved or renamed?"
 
 
+def test_unreadable_song_gets_a_short_message_and_the_log_has_the_details(tmp_path, caplog):
+    (tmp_path / "bad.mp3").write_text("not audio")
+    with pytest.raises(RuntimeError) as err:
+        eng.load_audio(tmp_path / "bad.mp3")
+    assert str(err.value) == "bad.mp3 can't be read. It may be damaged or not an audio file."
+    assert "ffmpeg could not decode bad.mp3: " in caplog.text
+
+
 def test_command_line_continues_after_a_song_fails(monkeypatch, song, tmp_path, capsys):
     monkeypatch.setattr(eng.Engine, "_get_separator", lambda *a: FakeSeparator())
     bad = tmp_path / "in" / "bad.wav"
