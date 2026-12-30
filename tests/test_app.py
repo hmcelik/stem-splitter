@@ -2314,3 +2314,100 @@ def test_the_command_line_and_the_log_stay_english(language, tmp_path):
     from stemsplitter import i18n
     assert str(e.value) == "a.wav can't be found. Was it moved or renamed?"
     assert i18n.explain(e.value).startswith("a.wav bulunamadı")
+
+
+# --------------------------------------------------------------------------------------
+# Tempo and key
+# --------------------------------------------------------------------------------------
+
+def chords(names: dict[str, tuple], order: str, seconds: float, bpm: float, tuning: float = 440) -> np.ndarray:
+    """A made-up song: a chord per bar of four beats, and a drum hit on every beat."""
+    rate, beat = 22050, 60 / bpm
+    t = np.arange(int(seconds * rate)) / rate
+    bar = (t / (4 * beat)).astype(int) % len(order.split())
+    x = np.zeros_like(t)
+    for i, chord in enumerate(order.split()):
+        for note in names[chord]:
+            for overtone in (1, 2, 3):
+                pitch = tuning * 2 ** ((note - 69) / 12) * overtone
+                x += (bar == i) * np.sin(2 * np.pi * pitch * t) / overtone ** 2
+    hit = np.random.default_rng(0).normal(size=len(t)) * np.exp(-(t % beat) * 40)
+    return (0.05 * x + 0.3 * hit).astype(np.float32)
+
+
+CHORDS = {"C": (48, 60, 64, 67), "F": (53, 60, 65, 69), "G": (55, 62, 67, 71), "Am": (57, 60, 64, 69),
+          "Dm": (50, 62, 65, 69), "E": (52, 59, 64, 68)}
+
+
+@pytest.mark.parametrize("order, bpm, tuning, key", [
+    ("C F G C", 120, 440, "C"), ("Am Dm E Am", 93, 440, "Am"), ("C F G C", 140, 452, "C"),
+])
+def test_tempo_and_key_of_a_made_up_song(tmp_path, order, bpm, tuning, key):
+    from stemsplitter import music
+    song = tmp_path / "song.wav"
+    x = chords(CHORDS, order, 30, bpm, tuning)
+    sf.write(str(song), np.stack([x, x], axis=1), 22050)
+    found = music.analyze(song)
+    assert found.tempo == pytest.approx(bpm, rel=0.005)
+    assert found.key.short() == key
+
+
+def test_no_tempo_or_key_where_there_is_none(tmp_path):
+    from stemsplitter import music
+    noise = np.random.default_rng(0).normal(size=22050 * 20) * 0.1
+    for name, x in (("noise", noise), ("silent", noise * 0), ("short", noise[:9000]), ("empty", noise[:0])):
+        song = tmp_path / f"{name}.wav"
+        sf.write(str(song), x, 22050)
+        assert music.analyze(song) == music.Music(None, None), name
+
+
+def test_of_a_long_file_the_middle_is_used(monkeypatch, tmp_path):
+    from stemsplitter import music
+    monkeypatch.setattr(music, "LONGEST", 10)
+    song = tmp_path / "long.wav"
+    sf.write(str(song), np.repeat([0.0, 0.5, 0.0], music.RATE * 10), music.RATE)
+    x = music._load(song)
+    assert len(x) == music.RATE * 10 and x.min() > 0.49
+
+
+def test_key_names_and_camelot_codes():
+    from stemsplitter.music import Key
+    names = {(9, True): ("Am", "A minor", "8A"), (0, False): ("C", "C major", "8B"),
+             (8, True): ("G♯m", "G♯ minor", "1A"), (8, False): ("A♭", "A♭ major", "4B"),
+             (6, True): ("F♯m", "F♯ minor", "11A"), (4, False): ("E", "E major", "12B")}
+    for (note, minor), expected in names.items():
+        k = Key(note, minor)
+        assert (k.short(), k.name(), k.camelot()) == expected
+    assert len({Key(n, m).camelot() for n in range(12) for m in (False, True)}) == 24
+
+
+def test_window_shows_tempo_and_key(window, tmp_path):
+    song, noise = tmp_path / "song.wav", tmp_path / "noise.wav"
+    sf.write(str(song), chords(CHORDS, "Am Dm E Am", 20, 120), 22050)
+    sf.write(str(noise), np.random.default_rng(0).normal(size=22050 * 10) * 0.1, 22050)
+    window.add_files([song, noise])
+    wait_for(lambda: not window.analyses.pending and window.songs[0].length)
+    assert (window.music.tempo, window.music.key) == ("120 BPM", "A minor")
+    assert "8A" in window.music.toolTip()
+    assert window.songs[0].info() == "0:20   120 BPM   Am"
+    window.queue.setCurrentRow(1)
+    assert (window.music.tempo, window.music.key) == ("– BPM", "–")
+
+
+def test_the_selected_song_is_measured_before_the_others(window):
+    import threading
+    from stemsplitter.widgets import Loader
+    go, order = threading.Event(), []
+
+    def measure(path):
+        go.wait(10)
+        order.append(path)
+        return path
+    loader = Loader(measure, 1, window)
+    for name in "abcd":
+        loader.request(name)
+    wait_for(lambda: len(loader._waiting) == 3)
+    loader.request("d", first=True)
+    go.set()
+    wait_for(lambda: not loader.pending)
+    assert order == ["a", "d", "b", "c"]
