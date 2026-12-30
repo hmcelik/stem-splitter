@@ -1886,6 +1886,118 @@ def test_video_without_sound_gives_a_clear_message(tmp_path):
     assert str(err.value) == "silent.mp4 contains no audio"
 
 
+def test_number_keys_mute_and_solo_tracks(window, song, tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    stems = {}
+    for name in ("vocals", "drums", "bass", "guitar", "piano", "other",
+                 "lead vocals", "backing vocals", "kick", "snare"):
+        stems[name] = tmp_path / f"{name}.wav"
+        sf.write(str(stems[name]), np.zeros((4800, 2), np.float32), 48000)
+
+    window.add_files([song])
+    assert window.tracks[0].mute.toolTip() == "Mute original (1)"
+    assert window.tracks[0].solo.toolTip() == "Solo original (Shift+1)"
+    assert window.tracks[1].path is None
+
+    QTest.keyClick(window, Qt.Key_2)
+    QTest.keyClick(window, Qt.Key_2, Qt.ShiftModifier)
+    assert not window.tracks[1].mute.isChecked() and not window.tracks[1].solo.isChecked()
+
+    QTest.keyClick(window, Qt.Key_1)
+    assert window.tracks[0].mute.isChecked()
+    QTest.keyClick(window, Qt.Key_1)
+    assert not window.tracks[0].mute.isChecked()
+
+    window.running_indices = [0]
+    window._on_done(0, eng.Result(stems=stems, sample_rate=48000, residual_db=-100.0))
+    window.running_indices = []
+    assert len(window.tracks) == 11
+
+    for i, t in enumerate(window.tracks[:9], 1):
+        stem = eng.stem_name(t.name)
+        assert t.mute.toolTip() == f"Mute {stem} ({i})"
+        assert t.solo.toolTip() == f"Solo {stem} (Shift+{i})"
+    for t in window.tracks[9:]:
+        stem = eng.stem_name(t.name)
+        assert t.mute.toolTip() == f"Mute {stem}"
+        assert t.solo.toolTip() == f"Solo {stem}"
+
+    def heard():
+        return [n for n, g in window._gains().items() if g]
+
+    QTest.keyClick(window.queue, Qt.Key_2)
+    assert window.tracks[1].mute.isChecked() and "vocals" not in heard()
+    QTest.keyClick(window.queue, Qt.Key_2)
+    assert not window.tracks[1].mute.isChecked() and "vocals" in heard()
+
+    QTest.keyClick(window, Qt.Key_9)
+    assert window.tracks[8].mute.isChecked() and "backing vocals" not in heard()
+    QTest.keyClick(window, Qt.Key_9)
+
+    QTest.keyClick(window.queue, Qt.Key_3, Qt.ShiftModifier)
+    assert window.tracks[2].solo.isChecked() and heard() == ["drums"]
+    QTest.keyClick(window, Qt.Key_Exclam, Qt.ShiftModifier)
+    assert window.tracks[0].solo.isChecked() and heard() == ["original", "drums"]
+
+    QTest.keyClick(window, Qt.Key_2, Qt.ControlModifier)
+    QTest.keyClick(window, Qt.Key_2, Qt.AltModifier)
+    assert not window.tracks[1].mute.isChecked()
+
+
+def test_shift_number_works_across_keyboard_layouts(monkeypatch, window, song, tmp_path):
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QGuiApplication, QKeyEvent
+
+    stems = {}
+    for name in ("vocals", "drums", "bass", "guitar", "piano", "other", "lead vocals", "backing vocals"):
+        stems[name] = tmp_path / f"{name}.wav"
+        sf.write(str(stems[name]), np.zeros((4800, 2), np.float32), 48000)
+
+    window.add_files([song])
+    window.running_indices = [0]
+    window._on_done(0, eng.Result(stems=stems, sample_rate=48000, residual_db=-100.0))
+    window.running_indices = []
+
+    def send(key, mods, scan, vk, text):
+        window.keyPressEvent(QKeyEvent(QEvent.KeyPress, key, mods, scan, vk, 0, text))
+
+    # German Shift+6 gives '&' (which is Shift+7 on US), Turkish Shift+2 gives '\''
+    mac_vk = {2: 0x13, 3: 0x14, 6: 0x16}
+    cases = [
+        ("win32", "windows", lambda n: (n + 1, 0x30 + n)),
+        ("darwin", "cocoa", lambda n: (0, mac_vk[n])),
+        ("linux", "xcb", lambda n: (n + 9, 0)),
+        ("linux", "wayland", lambda n: (n + 9, 0)),
+    ]
+    for plat, qt_plat, native in cases:
+        monkeypatch.setattr(sys, "platform", plat)
+        monkeypatch.setattr(QGuiApplication, "platformName", lambda p=qt_plat: p)
+
+        # German Shift+6 ('&') solos track 6 (index 5), not track 7
+        scan, vk = native(6)
+        send(Qt.Key_Ampersand, Qt.ShiftModifier, scan, vk, "&")
+        assert window.tracks[5].solo.isChecked() and not window.tracks[6].solo.isChecked()
+        send(Qt.Key_Ampersand, Qt.ShiftModifier, scan, vk, "&")
+
+        # Turkish Shift+2 ('\'') solos track 2 (index 1)
+        scan, vk = native(2)
+        send(Qt.Key_Apostrophe, Qt.ShiftModifier, scan, vk, "'")
+        assert window.tracks[1].solo.isChecked()
+        send(Qt.Key_Apostrophe, Qt.ShiftModifier, scan, vk, "'")
+
+        # French AZERTY unshifted 3 ('"') mutes track 3 (index 2)
+        scan, vk = native(3)
+        send(Qt.Key_QuoteDbl, Qt.NoModifier, scan, vk, '"')
+        assert window.tracks[2].mute.isChecked()
+        send(Qt.Key_QuoteDbl, Qt.NoModifier, scan, vk, '"')
+
+        # Non-digit punctuation key (e.g. US '"' key next to Enter) must not toggle track 2
+        send(Qt.Key_QuoteDbl, Qt.ShiftModifier, 40, 0xDE, '"')
+        assert not window.tracks[1].solo.isChecked()
+        assert not window.tracks[2].mute.isChecked()
+
 
 # -- languages ------------------------------------------------------------------------
 

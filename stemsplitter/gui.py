@@ -38,7 +38,7 @@ from .update import UpdateCheck
 from .widgets import (
     AUDIO_EXT, SONG, Check, ComboBox, Fader, Loader, Meter, Overview, Ruler, SmallButton, SongList,
     Timeline, Title, Track, TrackHeader, audio_paths, clock, isolated, long_clock,
-    set_margins, show_db,
+    set_margins, show_db, track_key,
 )
 
 REPO = "https://github.com/hmcelik/stem-splitter"
@@ -1159,6 +1159,7 @@ class MainWindow(QMainWindow):
         t.changed.connect(self._apply_mix)
         t.save_requested.connect(self.save_stem)
         self.tracks.append(t)
+        t.set_key(len(self.tracks))
         self.track_box.insertWidget(len(self.tracks), t, 1)     # after the hint for an empty window
 
     @staticmethod
@@ -1456,6 +1457,11 @@ class MainWindow(QMainWindow):
             self.player.seek(0.0)
         elif key == Qt.Key_L:
             self._toggle_loop()
+        elif (hit := track_key(e)) is not None:
+            if not e.isAutoRepeat():
+                idx, solo = hit
+                if idx < len(self.tracks) and self.tracks[idx].path:
+                    (self.tracks[idx].solo if solo else self.tracks[idx].mute).click()
         else:
             super().keyPressEvent(e)
 
