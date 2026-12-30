@@ -383,7 +383,7 @@ class MainWindow(QMainWindow):
         area.setWidget(lanes)
 
         self.empty_label = label("Drop songs or folders here", px=15, weight=QFont.Medium)
-        hint = label("WAV, FLAC, MP3, M4A, AIFF, OGG, MP4 and more", soft=True, px=12)
+        hint = label("WAV, FLAC, MP3, M4A, AIFF, OGG and more", soft=True, px=12)
         self.empty = QWidget(lanes); self.empty.setObjectName("clear")
         lay = QVBoxLayout(self.empty)
         lay.addStretch(1); lay.addWidget(self.empty_label, 0, Qt.AlignCenter)
