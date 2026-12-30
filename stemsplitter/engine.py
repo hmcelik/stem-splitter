@@ -479,6 +479,12 @@ class Engine:
         mix, sr = load_audio(job.input_path)
         if mix.size == 0:
             raise RuntimeError(f"{job.input_path.name} contains no audio")
+        # A single NaN or infinity would spread through the level and the models to every stem.
+        damaged = ~np.isfinite(mix)
+        if damaged.any():
+            log.warning("%s: %d damaged samples (not a number or infinite) - treating them as silence",
+                        job.input_path.name, np.count_nonzero(damaged))
+            mix[damaged] = 0
         n_orig = mix.shape[1]
         orig_channels = mix.shape[0]
         if orig_channels == 1:

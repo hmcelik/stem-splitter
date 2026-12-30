@@ -316,6 +316,23 @@ def test_empty_file_says_it_contains_no_audio(tmp_path):
     assert not (tmp_path / "out").exists()
 
 
+def test_damaged_samples_become_silence(monkeypatch, song, tmp_path, caplog):
+    x, sr = sf.read(str(song), dtype="float32")
+    damaged = [(1000, 0), (1000, 1), (5000, 0), (70000, 1)]
+    for at, value in zip(damaged, (np.nan, np.inf, -np.inf, np.nan)):
+        x[at] = value
+    sf.write(str(song), x, sr, subtype="FLOAT")
+    for at in damaged:
+        x[at] = 0
+
+    res = make_engine(monkeypatch, FakeSeparator()).run(eng.Job(song, tmp_path / "out", residual="file"))
+
+    stems = {name: sf.read(str(p), dtype="float32")[0] for name, p in res.stems.items()}
+    assert all(np.isfinite(s).all() for s in stems.values())
+    np.testing.assert_allclose(sum(stems.values()), x, atol=1e-5)
+    assert "song.wav: 4 damaged samples" in caplog.text
+
+
 def test_command_line_continues_after_a_song_fails(monkeypatch, song, tmp_path, capsys):
     monkeypatch.setattr(eng.Engine, "_get_separator", lambda *a: FakeSeparator())
     bad = tmp_path / "in" / "bad.wav"
