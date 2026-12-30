@@ -803,6 +803,41 @@ def test_cli_picks_the_precision_like_the_window(monkeypatch, song, tmp_path, gb
     assert used == [expected]
 
 
+def test_cli_skips_duplicate_songs(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    album = tmp_path / "album"
+    other = tmp_path / "other"
+    album.mkdir()
+    other.mkdir()
+    first = album / "01.wav"
+    second = album / "song.flac"
+    same_name = other / "song.flac"
+    for path in (first, second, same_name):
+        path.touch()
+    seen = []
+
+    def record(self, job, progress):
+        seen.append(job.input_path.resolve())
+        return SimpleNamespace(residual_db=0, stems={}, clipped=[])
+
+    monkeypatch.setattr(eng.Engine, "run", record)
+    monkeypatch.chdir(tmp_path)
+    assert eng.main(["album", "album/song.flac"]) == 0
+    assert seen == [first.resolve(), second.resolve()]
+
+    seen.clear()
+    assert eng.main([
+        "album/song.flac",
+        "./album/song.flac",
+        "album/../album/song.flac",
+        "album",
+        "album/*",
+        "other/song.flac",
+    ]) == 0
+    assert seen == [second.resolve(), first.resolve(), same_name.resolve()]
+
+
 def test_cli_empty_album(tmp_path, capsys):
     (tmp_path / "cover.png").touch()
     with pytest.raises(SystemExit) as exit_info:

@@ -1060,6 +1060,14 @@ def main(argv=None):
             if not songs:
                 print(f"Skipping {path}: no audio files in it", file=sys.stderr)
             inputs.extend(songs)
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for song in inputs:
+        real = song.resolve()
+        if real not in seen:
+            seen.add(real)
+            unique.append(song)
+    inputs = unique
     if not inputs:
         ap.error("No audio files found")
     eng = Engine()
