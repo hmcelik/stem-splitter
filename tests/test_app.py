@@ -624,7 +624,51 @@ def test_cli_album(monkeypatch, tmp_path):
 
     monkeypatch.setattr(eng.Engine, "run", record)
     assert eng.main([str(album)]) == 0
-    assert seen == ["01.wav", "02.FLAC"]
+    assert seen == ["01.wav", "02.FLAC", "hidden.wav"]
+
+
+@pytest.mark.parametrize("custom_output", [False, True])
+def test_cli_recursive_album_skips_output_and_cycles(monkeypatch, tmp_path, custom_output):
+    from types import SimpleNamespace
+
+    artist = tmp_path / "Artist"
+    album = artist / "Album"
+    output = artist / "exports" if custom_output else album / "stems"
+    for folder in (album / "Disc 2", output, artist / ".trash", artist / "stems"):
+        folder.mkdir(parents=True, exist_ok=True)
+    expected = [album / "01.wav", album / "02.FLAC", album / "Disc 2" / "03.mp3"]
+    for path in (*expected, output / "old.wav", artist / "stems" / "old.wav",
+                 artist / ".trash" / "hidden.wav", album / "cover.png"):
+        path.touch()
+    link_folder(album / "back", artist)
+    link_folder(album / "repeat", album / "Disc 2")
+    seen = []
+
+    def record(self, job, progress):
+        seen.append(job.input_path)
+        return SimpleNamespace(residual_db=0, stems={}, clipped=[])
+
+    monkeypatch.setattr(eng.Engine, "run", record)
+    args = [str(artist)] + (["-o", str(output)] if custom_output else [])
+    assert eng.main(args) == 0
+    assert seen == expected
+
+
+def test_cli_wildcard_skips_generated_stems(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    (tmp_path / "stems").mkdir()
+    (tmp_path / "stems" / "old.wav").touch()
+    (tmp_path / "song.wav").touch()
+    seen = []
+
+    def record(self, job, progress):
+        seen.append(job.input_path.name)
+        return SimpleNamespace(residual_db=0, stems={}, clipped=[])
+
+    monkeypatch.setattr(eng.Engine, "run", record)
+    assert eng.main([str(tmp_path / "*")]) == 0
+    assert seen == ["song.wav"]
 
 
 def test_cli_skips_folders_without_audio(monkeypatch, tmp_path, capsys):
