@@ -839,6 +839,56 @@ def test_a_full_disk_is_noticed_first(monkeypatch, tmp_path, channels, options, 
     assert frames * needed <= sum(p.stat().st_size for p in stems.values()) < frames * needed * 1.1
 
 
+def test_a_song_with_a_very_long_name_can_be_saved(monkeypatch, tmp_path):
+    # As long as the system allows for the song itself. Its name comes back in the folder and the stems.
+    room = min(eng.MAX_NAME, eng._max_path() - len(str(tmp_path)) - 1) - len("a.wav")
+    songs = [tmp_path / f"{('long name ' * 30)[:room]}{end}.wav" for end in "ab"]
+    for p in songs:
+        sf.write(str(p), np.full((4410, 2), 0.1, np.float32), 44100, subtype="FLOAT")
+    fake = FakeSeparator()
+    monkeypatch.setattr(eng.Engine, "_get_separator", lambda *a: fake)
+    out = tmp_path / "out"
+    options = ["-p", "sw6", "-f", "FLAC 24-bit", "--split-vocals", "--dereverb"]
+    monkeypatch.setattr(eng.Engine, "_target", lambda self, model, x, *a: x / 2)
+    for _ in range(2):          # the second time replaces the stems of the first
+        assert eng.main([*map(str, songs), "-o", str(out), *options]) == 0
+        folders = list(out.iterdir())
+        assert len(folders) == 2        # the two names only differ at the end
+        for folder in folders:
+            names = [p.name for p in folder.iterdir()]
+            assert len(names) == 10 and all(n.startswith("long name long name") for n in names)
+            assert sum(n.endswith(" - lead vocals reverb.flac") for n in names) == 1
+
+
+@pytest.mark.parametrize("song", ["x" * 200, "\u6b4c" * 100, "\U0001f3b5" * 100, "short"],
+                         ids=["long", "Japanese", "emoji", "short"])
+def test_paths_stay_within_the_windows_limit(monkeypatch, song):
+    monkeypatch.setattr(eng, "IS_WINDOWS", True)
+    monkeypatch.setattr(eng, "_max_path", lambda: 259)
+    parent = Path("/Users/somebody/Music/Stem Splitter")
+    seen = []
+    name = eng.folder_name(Path(f"{song}.mp3"), parent, lambda n: seen.append(n) or len(seen) < 3)
+    assert name == f"{seen[0]} (3)"
+    job = eng.Job(Path(f"{song}.mp3"), parent / name, split_vocals=True, dereverb=True, output_format="FLAC 24-bit")
+    paths = [eng.stem_path(job, n) for n in eng.expected_stems(job)[0]]
+    longest = max(eng._length(str(p.parent / ".12345678" / "old" / p.name)) for p in paths)
+    assert longest <= 259
+    if song == "short":
+        assert name == "short (3)" and paths[0].name == "short - vocals.flac"
+    else:
+        assert longest > 200        # no shorter than it has to be
+
+
+def test_an_output_folder_with_a_too_long_path_is_noticed_first(monkeypatch, song):
+    fake = FakeSeparator()
+    monkeypatch.setattr(eng.Engine, "_get_separator", lambda *a: fake)
+    monkeypatch.setattr(eng, "_max_path", lambda: 259)
+    deep = Path("/", *["folder"] * 34)
+    with pytest.raises(RuntimeError, match="its path is too long"):
+        eng.Engine().run(eng.Job(song, deep, "sw6"))
+    assert not fake.chunks
+
+
 def test_open_output_folder_says_why_it_cannot(monkeypatch, window, tmp_path):
     from PySide6.QtWidgets import QMessageBox
     from stemsplitter import gui

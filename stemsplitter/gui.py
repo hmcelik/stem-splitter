@@ -764,7 +764,7 @@ class MainWindow(QMainWindow):
                 and not eng.would_mix_stems(self._make_job(song.path, song.folder))):
             return
         taken = {str(s.folder).lower() for s in self.songs if s.folder}
-        song.folder = self.out_dir / eng.folder_name(song.path, lambda name: (
+        song.folder = self.out_dir / eng.folder_name(song.path, self.out_dir, lambda name: (
             str(self.out_dir / name).lower() in taken or self._has_files(self.out_dir / name)))
 
     @staticmethod
@@ -1092,7 +1092,7 @@ class MainWindow(QMainWindow):
     def _start_decode(self, song: Path):
         folder = tempfile.TemporaryDirectory(prefix="stemsplitter-", ignore_cleanup_errors=True)
         self._copy_dir[song] = folder
-        out = Path(folder.name) / (song.stem + ".wav")
+        out = Path(folder.name) / "song.wav"      # a long name could make the path too long
 
         def work():     # decoding takes a while; the window stays responsive meanwhile
             try:

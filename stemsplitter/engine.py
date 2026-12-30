@@ -10,6 +10,7 @@ Wraps `audio-separator` (UVR model zoo) but takes over all audio I/O so that:
 """
 from __future__ import annotations
 
+import ctypes
 import logging
 import os
 import shutil
@@ -20,6 +21,7 @@ import tempfile
 import threading
 import time
 import uuid
+import zlib
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -267,8 +269,47 @@ def expected_stems(job: Job) -> tuple[list[str], set[str]]:
     return names, full
 
 
+# Room in the names that contain the song's name: " - lead vocals reverb.flac" is the longest ending.
+# The stems are first written to a folder inside theirs, see replacing_files().
+_ENDING, _TEMP_FOLDERS, _NUMBER = 32, 14, 5
+MAX_NAME = 255
+
+
+def _max_path() -> int:
+    """How long a whole path can be: 259 characters on Windows, unless long paths are turned on."""
+    if IS_WINDOWS:
+        with suppress(AttributeError, OSError):
+            long_paths = ctypes.windll.ntdll.RtlAreLongPathsEnabled
+            long_paths.restype = ctypes.c_ubyte
+            return 32767 if long_paths() else 259
+        return 259
+    return 1023
+
+
+def _length(text: str) -> int:
+    """The length as the system counts it: UTF-16 units on Windows, bytes elsewhere."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2 if IS_WINDOWS else len(os.fsencode(text))
+
+
+def _shorten(name: str, limit: int) -> str:
+    """Cut a name that is too long. A code made from the whole name keeps two songs apart that
+    start with the same words."""
+    if _length(name) <= limit:
+        return name
+    code = f" {zlib.crc32(name.encode('utf-8', 'surrogatepass')):08x}"
+    while name and _length(name) + len(code) > limit:
+        name = name[:-1]
+    return name.rstrip(" .") + code
+
+
+def _name_in_stems(job: Job) -> str:
+    """The song's name as the names of its stems start with it."""
+    room = _max_path() - _length(os.path.abspath(job.output_dir)) - 1 - _TEMP_FOLDERS
+    return _shorten(job.input_path.stem, min(MAX_NAME, room) - _ENDING)
+
+
 def stem_path(job: Job, name: str) -> Path:
-    return output_path(job.output_dir / f"{job.input_path.stem} - {name}", job.output_format)
+    return output_path(job.output_dir / f"{_name_in_stems(job)} - {name}", job.output_format)
 
 
 def would_mix_stems(job: Job) -> bool:
@@ -276,7 +317,7 @@ def would_mix_stems(job: Job) -> bool:
     they were split with other options. They would stay there next to the new ones."""
     new = {stem_path(job, name).name.lower() for name in expected_stems(job)[0]}
     endings = tuple(f".{ext}" for ext, _ in OUTPUT_FORMATS.values())
-    start = f"{job.input_path.stem} - ".lower()
+    start = f"{_name_in_stems(job)} - ".lower()
     try:
         names = [p.name.lower() for p in job.output_dir.iterdir()]
     except OSError:                 # not there yet, or no folder: found out when writing
@@ -284,11 +325,14 @@ def would_mix_stems(job: Job) -> bool:
     return any(n.startswith(start) and n.endswith(endings) and n not in new for n in names)
 
 
-def folder_name(song: Path, in_use: Callable[[str], bool]) -> str:
-    """A name for the folder with this song's stems, numbered when the plain one is in use."""
-    name, n = song.stem, 2
+def folder_name(song: Path, parent: Path, in_use: Callable[[str], bool]) -> str:
+    """A name for the folder in `parent` with this song's stems, numbered when the plain one is in use."""
+    # The song's name is in the path twice: in the folder's name, and in those of the stems in it.
+    room = _max_path() - _length(os.path.abspath(parent)) - 2 - _TEMP_FOLDERS - _ENDING - _NUMBER
+    plain = _shorten(song.stem, min(MAX_NAME - _ENDING, room // 2))
+    name, n = plain, 2
     while in_use(name):
-        name, n = f"{song.stem} ({n})", n + 1
+        name, n = f"{plain} ({n})", n + 1
     return name
 
 
@@ -391,6 +435,10 @@ def write_audio(path: Path, x: np.ndarray, sr: int, fmt: str) -> Path:
 def check_output(job: Job, frames: int, channels: int):
     """Raise an error when the stems can't be saved, before the time is spent on splitting."""
     folder = job.output_dir
+    longest = max(_length(os.path.abspath(stem_path(job, name))) for name in expected_stems(job)[0])
+    if longest + _TEMP_FOLDERS > _max_path():
+        raise RuntimeError(f"Can't save to the output folder {folder}: its path is too long. "
+                           "Choose one with a shorter path.")
     is_new = not folder.exists()
     probe = folder / f".{uuid.uuid4().hex[:8]}"
     try:
@@ -993,7 +1041,7 @@ def main(argv=None):
             def in_use(name: str) -> bool:
                 job.output_dir = parent / name
                 return str(job.output_dir).lower() in used or would_mix_stems(job)
-            job.output_dir = parent / folder_name(inp, in_use)
+            job.output_dir = parent / folder_name(inp, parent, in_use)
             used.add(str(job.output_dir).lower())
             try:
                 res = eng.run(job, lambda f, m: print(f"[{f*100:5.1f}%] {m}", flush=True))
