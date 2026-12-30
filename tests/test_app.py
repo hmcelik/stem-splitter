@@ -669,6 +669,54 @@ def test_command_line_keeps_songs_with_the_same_name_apart(monkeypatch, song, tm
     assert sf.info(str(out / "song" / "song - vocals.wav")).frames == 48000 * SECONDS
 
 
+def test_an_output_folder_that_cannot_be_used_is_noticed_first(monkeypatch, song, tmp_path):
+    fake = FakeSeparator()
+    e = make_engine(monkeypatch, fake)
+    blocked = tmp_path / "file" / "song"
+    blocked.parent.write_text("not a folder")
+    with pytest.raises(RuntimeError) as error:
+        e.run(eng.Job(song, blocked))
+    assert str(blocked) in str(error.value) and fake.chunks == 0
+
+
+@pytest.mark.parametrize("channels, options, needed", [
+    (2, {}, 6 * 2 * 4), (1, {}, 6 * 4), (6, {"output_format": "WAV 16-bit"}, 6 * 2 * 2),
+    (2, {"preset": "vox2", "residual": "file", "output_format": "WAV 24-bit"}, 3 * 2 * 3),
+])
+def test_a_full_disk_is_noticed_first(monkeypatch, tmp_path, channels, options, needed):
+    from types import SimpleNamespace
+
+    fake = FakeSeparator()
+    e = make_engine(monkeypatch, fake)
+    song, out, frames = tmp_path / "song.wav", tmp_path / "new" / "song", 4800
+    sf.write(str(song), np.full((frames, channels), 0.1, np.float32), 48000, subtype="FLOAT")
+    space = SimpleNamespace(free=frames * needed - 1)
+    monkeypatch.setattr(eng.shutil, "disk_usage", lambda folder: space)
+    with pytest.raises(RuntimeError, match="Not enough free space"):
+        e.run(eng.Job(song, out, **options))
+    assert fake.chunks == 0 and not out.exists()
+
+    space.free += 1
+    stems = e.run(eng.Job(song, out, **options)).stems
+    assert frames * needed <= sum(p.stat().st_size for p in stems.values()) < frames * needed * 1.1
+
+
+def test_open_output_folder_says_why_it_cannot(monkeypatch, window, tmp_path):
+    from PySide6.QtWidgets import QMessageBox
+    from stemsplitter import gui
+
+    shown, opened = [], []
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: shown.append(args[-1]))
+    monkeypatch.setattr(gui.QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()))
+    (tmp_path / "file").write_text("not a folder")
+    window._set_out_dir(tmp_path / "file" / "stems")
+    window.open_out_dir()
+    assert not opened and str(window.out_dir) in shown[0]
+    window._set_out_dir(tmp_path / "stems")
+    window.open_out_dir()
+    assert len(opened) == len(shown) == 1 and window.out_dir.is_dir()
+
+
 def test_command_line_does_not_mix_stems_of_different_runs(monkeypatch, song, tmp_path):
     monkeypatch.setattr(eng.Engine, "_get_separator", lambda *a: FakeSeparator())
     out = tmp_path / "out"

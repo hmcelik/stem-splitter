@@ -662,7 +662,11 @@ class MainWindow(QMainWindow):
             self._save_settings()
 
     def open_out_dir(self):
-        self.out_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            self.out_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            QMessageBox.critical(self, "The output folder can't be opened", f"{self.out_dir}\n{e.strerror or e}")
+            return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.out_dir)))
 
     # -- song list --------------------------------------------------------------------

@@ -349,6 +349,28 @@ def write_audio(path: Path, x: np.ndarray, sr: int, fmt: str) -> Path:
     return path
 
 
+def check_output(job: Job, frames: int, channels: int):
+    """Raise an error when the stems can't be saved, before the time is spent on splitting."""
+    folder = job.output_dir
+    is_new = not folder.exists()
+    probe = folder / f".{uuid.uuid4().hex[:8]}"
+    try:
+        probe.mkdir(parents=True)
+        probe.rmdir()
+        free = shutil.disk_usage(folder).free
+        if is_new:
+            folder.rmdir()
+    except OSError as e:
+        raise RuntimeError(f"Can't save to the output folder {folder}: {e.strerror or e}") from e
+    ext, subtype = OUTPUT_FORMATS[job.output_format]
+    size = frames * channels * {"FLOAT": 4, "PCM_24": 3, "PCM_16": 2}[subtype] * len(expected_stems(job)[0])
+    if ext == "flac":
+        size //= 4      # depends on the music; rather too little than refusing what would fit
+    if size > free:
+        raise RuntimeError(f"Not enough free space for the stems: they need about {size / 1e6:,.0f} MB "
+                           f"and {free / 1e6:,.0f} MB is left in {folder}")
+
+
 def _move(src: Path, dst: Path):
     """Rename a file. Virus scanners on Windows can hold a new one for a moment, so try again."""
     for wait in (0.1, 0.3, 1.0):
@@ -545,6 +567,7 @@ class Engine:
             raise RuntimeError(f"{job.input_path.name} contains no audio")
         n_orig = mix.shape[1]
         orig_channels = mix.shape[0]
+        check_output(job, n_orig, min(orig_channels, 2))
         if orig_channels == 1:
             mix = np.vstack([mix, mix])
         elif orig_channels > 2:
