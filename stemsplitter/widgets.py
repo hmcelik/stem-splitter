@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -141,24 +142,40 @@ class Overview:
         self.rms_db = eng.db(float(np.sqrt(power.mean())))
 
 
-class OverviewLoader(QObject):
+class Loader(QObject):
     """Measures files in the background and remembers the results."""
-    ready = Signal(object, object)      # path, Overview or Exception
+    ready = Signal(object, object)      # path, what `measure` returned or its Exception
 
-    def __init__(self, parent=None):
+    def __init__(self, measure, threads: int, parent=None):
         super().__init__(parent)
+        self.measure = measure
         self.pool = QThreadPool(self)
-        self.pool.setMaxThreadCount(2)
-        self.known: dict[Path, Overview] = {}
+        self.pool.setMaxThreadCount(threads)
+        self.known: dict[Path, object] = {}
         self.pending: set[Path] = set()
+        self._waiting: list[Path] = []      # the pending ones that no thread has started on
+        self._lock = threading.Lock()
         self.ready.connect(self._store)
 
-    def request(self, path: Path):
+    def request(self, path: Path, first: bool = False):
+        """Measure a file, before all others that are waiting if `first`."""
         if path in self.known:
             self.ready.emit(path, self.known[path])
-        elif path not in self.pending:
-            self.pending.add(path)
-            self.pool.start(_Measure(self, path))
+            return
+        with self._lock:
+            new = path not in self.pending
+            if new:
+                self.pending.add(path)
+                self._waiting.append(path)
+            if first and path in self._waiting:
+                self._waiting.remove(path)
+                self._waiting.insert(0, path)
+        if new:
+            self.pool.start(_Measure(self))
+
+    def next(self) -> Path:
+        with self._lock:
+            return self._waiting.pop(0)
 
     def forget(self, paths):
         for p in paths:
@@ -166,7 +183,7 @@ class OverviewLoader(QObject):
 
     def _store(self, path, result):
         self.pending.discard(path)
-        if isinstance(result, Overview):
+        if not isinstance(result, Exception):
             self.known[path] = result
 
     def close(self):
@@ -175,16 +192,17 @@ class OverviewLoader(QObject):
 
 
 class _Measure(QRunnable):
-    def __init__(self, loader, path):
+    def __init__(self, loader):
         super().__init__()
-        self.loader, self.path = loader, path
+        self.loader = loader
 
     def run(self):
+        path = self.loader.next()
         try:
-            result = Overview(self.path)
+            result = self.loader.measure(path)
         except Exception as e:
             result = e
-        self.loader.ready.emit(self.path, result)
+        self.loader.ready.emit(path, result)
 
 
 # --------------------------------------------------------------------------------------
@@ -459,7 +477,7 @@ class Meter(QWidget):
             self.setFixedWidth(11)
             self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
         else:
-            self.setFixedSize(150, 11)
+            self.setFixedSize(124, 11)
             self.setToolTip(tr("Output level. The right end lights up when the output clips: click to clear."))
 
     def feed(self, peaks: tuple[float, float] | None):
@@ -846,7 +864,9 @@ class SongDelegate(QStyledItemDelegate):
         elif s.state == "failed":
             right, color = tr("Failed"), WARNING
         p.setPen(QColor(SOFT))
-        p.drawText(QRect(x, y, w, 16), Qt.AlignVCenter, isolated(s.info or s.path.suffix[1:].upper()))
+        small = QFontMetrics(small)
+        info = small.elidedText(s.info(), Qt.ElideRight, w - small.horizontalAdvance(right) - 8)
+        p.drawText(QRect(x, y, w, 16), Qt.AlignVCenter, isolated(info))
         p.setPen(QColor(color))
         p.drawText(QRect(x, y, w, 16), Qt.AlignVCenter | Qt.AlignRight, right)
         p.restore()

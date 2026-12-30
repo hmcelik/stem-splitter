@@ -18,7 +18,7 @@ from typing import Callable
 
 import soundfile as sf
 from PySide6.QtCore import (
-    QByteArray, QLibraryInfo, QLocale, QObject, QSettings, Qt, QThread, QTimer, QTranslator, QUrl, Signal,
+    QByteArray, QLibraryInfo, QLocale, QObject, QRect, QSettings, Qt, QThread, QTimer, QTranslator, QUrl, Signal,
 )
 from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFont, QFontMetrics, QIcon, QKeySequence, QPainter
 from PySide6.QtWidgets import (
@@ -30,13 +30,14 @@ from PySide6.QtWidgets import (
 from . import engine as eng
 from . import i18n, theme
 from .i18n import N_, explain, tr
+from .music import Key, Music, analyze
 from .player import MASTER, Player, export_mix
 from .theme import SOFT, TEXT, font
 from .timeleft import TimeLeft
 from .update import UpdateCheck
 from .widgets import (
-    AUDIO_EXT, SONG, Check, ComboBox, Fader, Meter, Overview, OverviewLoader, Ruler, SmallButton,
-    SongList, Timeline, Title, Track, TrackHeader, audio_paths, clock, long_clock,
+    AUDIO_EXT, SONG, Check, ComboBox, Fader, Loader, Meter, Overview, Ruler, SmallButton, SongList,
+    Timeline, Title, Track, TrackHeader, audio_paths, clock, isolated, long_clock,
     set_margins, show_db,
 )
 
@@ -143,7 +144,8 @@ class SongEntry:
     path: Path
     state: str = "new"      # new, waiting, running, done, failed, cancelled
     status: str = ""
-    info: str = ""          # length and format, once measured
+    length: str = ""        # once measured
+    music: Music = Music(None, None)
     progress: float = 0.0
     started: float = 0.0
     time_left: TimeLeft = field(default_factory=TimeLeft)
@@ -155,13 +157,19 @@ class SongEntry:
     def set(self, state: str, status: str):
         self.state, self.status = state, status
 
+    def info(self) -> str:
+        """For the song list: length, tempo and key as far as they are known."""
+        tempo, key = self.music.tempo, self.music.key
+        return "   ".join(filter(None, (self.length or self.path.suffix[1:].upper(),
+                                        tempo and f"{tempo:.0f} BPM", key and key.short())))
+
 
 class TimeDisplay(QWidget):
     """Position and length, like the counter of a tape machine."""
 
     def __init__(self):
         super().__init__()
-        self.setFixedSize(196, 32)
+        self.setFixedSize(170, 32)
         self.now, self.length = 0.0, 0.0
 
     def show_time(self, now: float, length: float):
@@ -181,6 +189,39 @@ class TimeDisplay(QWidget):
         p.setPen(QColor(SOFT if self.length else theme.FAINT))
         p.setFont(font(12, tabular=True))
         p.drawText(self.rect().adjusted(0, 1, -12, 0), Qt.AlignVCenter | Qt.AlignRight, clock(self.length))
+
+
+class MusicDisplay(QWidget):
+    """Tempo above key, next to the time."""
+
+    def __init__(self):
+        super().__init__()
+        fm = QFontMetrics(font(11, QFont.Medium))
+        names = (Key(n, minor).name() for minor in (False, True) for n in range(12))
+        self.setFixedSize(max(64, *(fm.horizontalAdvance(name) for name in names)) + 16, 32)
+        self.show_music(Music(None, None))
+
+    def show_music(self, music: Music):
+        self.tempo = f"{music.tempo:.0f} BPM" if music.tempo else "– BPM"
+        self.key = music.key.name() if music.key else "–"
+        self.known = bool(music.tempo), bool(music.key)
+        tip = tr("Tempo and key, estimated from the sound. The tempo can also be half or twice as fast.")
+        if music.key:
+            tip += "\n" + tr("Camelot code for mixing: {code}", code=music.key.camelot())
+        self.setToolTip(tip)
+        self.setAccessibleName(f"{self.tempo}, {self.key}")
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(QColor(theme.EDGE))
+        p.setBrush(QColor(theme.LANE))
+        p.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 3, 3)
+        p.setFont(font(11, QFont.Medium, tabular=True))
+        for y, text, known in ((2, isolated(self.tempo), self.known[0]), (15, self.key, self.known[1])):
+            p.setPen(QColor(TEXT if known else theme.FAINT))
+            p.drawText(QRect(0, y, self.width(), 14), Qt.AlignCenter, text)
 
 
 def label(text: str = "", soft: bool = False, px: int = 13, weight=QFont.Normal, wrap: bool = False) -> QLabel:
@@ -265,8 +306,10 @@ class MainWindow(QMainWindow):
         self._export_thread: threading.Thread | None = None
         self._export_stop = threading.Event()
         self.timeline = Timeline(self)
-        self.overviews = OverviewLoader(self)
+        self.overviews = Loader(Overview, 2, self)
         self.overviews.ready.connect(self._on_overview)
+        self.analyses = Loader(analyze, 1, self)
+        self.analyses.ready.connect(self._on_music)
         self.player = Player(self)
         self.player.position.connect(self._on_position)
         self.player.levels.connect(self._on_levels)
@@ -317,12 +360,13 @@ class MainWindow(QMainWindow):
         self.loop_btn = SmallButton("loop", tr("Loop (L). Drag along the ruler to choose the part."), size=(34, 28))
         self.loop_btn.clicked.connect(self._toggle_loop)
         self.time = TimeDisplay()
+        self.music = MusicDisplay()
         player = QWidget(); player.setObjectName("clear")
         player.setLayoutDirection(Qt.LeftToRight)       # in every language, as on a tape machine
         row = QHBoxLayout(player); row.setContentsMargins(0, 0, 0, 0); row.setSpacing(6)
         for b in (self.start_btn, self.play_btn, self.loop_btn):
             row.addWidget(b)
-        row.addSpacing(8); row.addWidget(self.time); row.addSpacing(14)
+        row.addSpacing(8); row.addWidget(self.time); row.addWidget(self.music); row.addSpacing(14)
         self.master_meter = Meter(vertical=False)
         self.master = Fader(tr("Output level")); self.master.setFixedWidth(110)
         self.master_db = label(soft=True, px=11); self.master_db.setFont(font(11, tabular=True))
@@ -756,6 +800,7 @@ class MainWindow(QMainWindow):
             item.setToolTip(str(p))
             self.queue.addItem(item)
             self.overviews.request(p)
+            self.analyses.request(p)
         if self.queue.currentRow() < 0 and self.songs:
             self.queue.setCurrentRow(0)
         self.queue.setFocus()
@@ -1002,6 +1047,7 @@ class MainWindow(QMainWindow):
         self._clear_tracks()
         self.timeline.reset()
         self.time.show_time(0.0, 0.0)
+        self.music.show_music(s.music if s else Music(None, None))
         self.empty.setVisible(s is None)
         self.song_title.setText(s.path.stem if s else "")
         self.file_label.setText("")
@@ -1020,6 +1066,7 @@ class MainWindow(QMainWindow):
                         t.set_mix(*s.mix[t.name])
             self._apply_mix()
             self.overviews.request(s.path)
+            self.analyses.request(s.path, first=True)
         self._show_progress()
         self._refresh_buttons()
 
@@ -1066,7 +1113,7 @@ class MainWindow(QMainWindow):
     def _on_overview(self, path: Path, o):
         for i, s in enumerate(self.songs):
             if s.path == path and isinstance(o, Overview):
-                s.info = f"{clock(o.seconds)}   {o.rate / 1000:g} kHz"
+                s.length = clock(o.seconds)
                 self._refresh_item(i)
         if not self.shown:
             return
@@ -1085,6 +1132,17 @@ class MainWindow(QMainWindow):
             loudest = max((t.lane.overview.peak for t in group if t.lane.overview), default=0.0)
             for t in group:
                 t.lane.set_state(scale=max(loudest, 0.05))
+
+    def _on_music(self, path: Path, music: Music | Exception):
+        if isinstance(music, Exception):        # the overview says what is wrong with the file
+            logging.info("No tempo and key for %s: %s", path.name, music)
+            return
+        for i, s in enumerate(self.songs):
+            if s.path == path:
+                s.music = music
+                self._refresh_item(i)
+        if self.shown and self.shown.path == path:
+            self.music.show_music(music)
 
     # -- tracks -----------------------------------------------------------------------
     def _clear_tracks(self, keep: int = 0):
@@ -1450,6 +1508,7 @@ class MainWindow(QMainWindow):
         for folder in self._copy_dir.values():
             folder.cleanup()
         self.overviews.close()
+        self.analyses.close()
         self._save_settings()
         super().closeEvent(e)
 
