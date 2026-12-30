@@ -450,6 +450,8 @@ def test_remove_waiting_song_during_a_batch(window):
 
     window.add_files([Path("a.wav"), Path("b.wav"), Path("c.wav")])
     jobs = [eng.Job(s.path, Path("out") / s.path.stem) for s in window.songs]
+    for s, job in zip(window.songs, jobs):
+        s.job = job
     window.songs[0].state = "running"
     window.songs[1].state = "waiting"
     window.songs[2].state = "waiting"
