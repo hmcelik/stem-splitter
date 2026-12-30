@@ -683,13 +683,14 @@ def test_window_restores_geometry_and_maximized_state(window):
     original = window.size()
     window._restore_settings()
     assert window.size() == original
-    window.resize(1100, 700)
+    width = max(1100, window.minimumWidth())         # wide fonts need more
+    window.resize(width, 700)
     window.move(20, 30)
     window._save_settings()
-    window.resize(1250, 780)
+    window.resize(width + 150, 780)
     window._restore_settings()
     # Qt may shrink the window on a small offscreen display.
-    assert window.width() <= 1100 and window.height() <= 700
+    assert window.width() <= width and window.height() <= 700
     assert window.screen().availableGeometry().intersects(window.frameGeometry())
     window.setWindowState(Qt.WindowMaximized)
     window._save_settings()
