@@ -316,6 +316,12 @@ def test_empty_file_says_it_contains_no_audio(tmp_path):
     assert not (tmp_path / "out").exists()
 
 
+def test_missing_song_gets_a_short_message(tmp_path):
+    with pytest.raises(RuntimeError) as err:
+        eng.load_audio(tmp_path / "gone.wav")
+    assert str(err.value) == "gone.wav can't be found. Was it moved or renamed?"
+
+
 def test_command_line_continues_after_a_song_fails(monkeypatch, song, tmp_path, capsys):
     monkeypatch.setattr(eng.Engine, "_get_separator", lambda *a: FakeSeparator())
     bad = tmp_path / "in" / "bad.wav"
