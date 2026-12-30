@@ -106,6 +106,15 @@ class Worker(QObject):
             self.jobs[i] = None
             return True
 
+    def sort(self, rows: list[int | None]) -> list[int | None]:
+        """Put the jobs that haven't started in the order of their rows in the song list, and return
+        the rows in the new order of the jobs. Called from the window's thread."""
+        with self._lock:
+            first = self._begun + 1
+            order = sorted(range(first, len(self.jobs)), key=lambda j: (rows[j] is None, rows[j] or 0))
+            self.jobs[first:] = [self.jobs[j] for j in order]
+            return rows[:first] + [rows[j] for j in order]
+
     def run(self):
         handler = QtLogHandler(self.log)
         handler.setLevel(logging.INFO)
@@ -274,6 +283,7 @@ class MainWindow(QMainWindow):
         self.player.failed.connect(self.notify)
         self._decoded.connect(self._on_decoded)
         self._exported.connect(self._on_exported)
+        self._saving.connect(self._on_saving)
         self.timeline.seek.connect(self.player.seek)
         self.timeline.changed.connect(self._sync_scroll)
         self.timeline.loop_changed.connect(self._on_loop)
@@ -336,7 +346,10 @@ class MainWindow(QMainWindow):
         self.export_btn.setToolTip(tr("Copy all stems, or save what you hear as one file with the current "
                                       "mute, solo and levels"))
         menu = QMenu(self)
-        self.export_all_act = menu.addAction(tr("All stems…"), self.export_all)
+        self.export_all_act = menu.addAction(tr("All stems…"), lambda: self.export_all())
+        self.export_as_menu = menu.addMenu(tr("All stems as"))
+        for fmt in eng.SAVE_FORMATS:
+            self.export_as_menu.addAction(f"{fmt}…", lambda fmt=fmt: self.export_all(fmt))
         self.export_mix_act = menu.addAction(tr("Mix as one file…"), self.export_mix)
         self.export_btn.setMenu(menu)
         self.open_folder_btn = button(tr("Open folder"), self.open_song_folder)
@@ -350,6 +363,7 @@ class MainWindow(QMainWindow):
         self.queue = SongList()
         self.queue.currentRowChanged.connect(self.show_song)
         self.queue.remove_requested.connect(self.remove_selected)
+        self.queue.model().rowsMoved.connect(self._on_moved)
         self.queue.setContextMenuPolicy(Qt.CustomContextMenu)
         self.queue.customContextMenuRequested.connect(self._song_menu)
         head, lay = bar(25)
@@ -754,6 +768,7 @@ class MainWindow(QMainWindow):
             item.setData(SONG, self.songs[-1])
             item.setData(Qt.AccessibleTextRole, p.stem)
             item.setToolTip(str(p))
+            item.setFlags(item.flags() & ~Qt.ItemIsDropEnabled)     # songs go between others, not onto them
             self.queue.addItem(item)
             self.overviews.request(p)
         if self.queue.currentRow() < 0 and self.songs:
@@ -793,6 +808,19 @@ class MainWindow(QMainWindow):
         if self.shown not in self.songs:
             self.show_song(self.queue.currentRow())
         self._refresh_buttons()
+
+    def _on_moved(self, _parent, old: int, _last, _new_parent, before: int):
+        """A song was dragged to another place in the list. Waiting songs are split in the new order."""
+        new = before - (before > old)
+        rows = list(range(len(self.songs)))
+        for order in (self.songs, rows):
+            order.insert(new, order.pop(old))
+        self.running_indices = [None if i is None else rows.index(i) for i in self.running_indices]
+        self._sort_waiting()
+
+    def _sort_waiting(self):
+        if self.worker:
+            self.running_indices = self.worker.sort(self.running_indices)
 
     def _song_menu(self, pos):
         if not self.queue.itemAt(pos):
@@ -841,6 +869,7 @@ class MainWindow(QMainWindow):
         if self.worker:         # goes on after the songs that are being split now
             self.running_indices += todo
             self.worker.jobs += [self.songs[i].job for i in todo]
+            self._sort_waiting()
         else:
             self._launch(todo)
         self.show_song(sel)
@@ -1035,7 +1064,7 @@ class MainWindow(QMainWindow):
         s = self.shown
         busy = self.queue.currentRow() in self.running_indices
         mixing = bool(s and s.result) and not busy
-        for action in (self.export_all_act, self.export_mix_act):
+        for action in (self.export_all_act, self.export_as_menu.menuAction(), self.export_mix_act):
             action.setEnabled(not self._exporting)
         self.export_mix_act.setText(tr("Saving a file…") if self._exporting else tr("Mix as one file…"))
         self.export_btn.setEnabled(mixing); self.open_folder_btn.setEnabled(mixing)
@@ -1289,6 +1318,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, tr("The stem wasn't saved"), explain(e))
 
     _exported = Signal(str, object)     # what to say, Exception or None
+    _saving = Signal(str)               # name of the next file, when there are several
 
     def export_mix(self):
         """Save what the player plays as one file."""
@@ -1347,6 +1377,9 @@ class MainWindow(QMainWindow):
         self._export_thread = threading.Thread(target=work, daemon=True)
         self._export_thread.start()
 
+    def _on_saving(self, name: str):
+        self.notify(tr("Saving {file}…", file=name))
+
     def _on_exported(self, done: str, error: Exception | None):
         self._exporting = None
         self._refresh_buttons()
@@ -1360,15 +1393,18 @@ class MainWindow(QMainWindow):
         if self.shown and self.shown.result:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(next(iter(self.shown.result.stems.values())).parent)))
 
-    def export_all(self):
+    def export_all(self, fmt: str | None = None):
+        """Copy all stems to a folder, or save them there in another format."""
         s = self.shown
         if not s or not s.result or self._exporting:
             return
         d = QFileDialog.getExistingDirectory(self, tr("Copy all stems to"), str(self.out_dir))
         if not d:
             return
-        folder, stems = Path(d), list(s.result.stems.values())
-        there = [(p, folder / p.name) for p in stems if (folder / p.name).exists()]
+        folder, stems = Path(d), dict(s.result.stems)
+        files = list(stems.values())
+        new = [(p, folder / (eng.output_path(p, fmt) if fmt else p).name) for p in files]
+        there = [(p, dest) for p, dest in new if dest.exists()]
         if any(p.exists() and p.samefile(dest) for p, dest in there):
             QMessageBox.warning(self, tr("Choose another folder"), tr("The stems are already in this folder."))
             return
@@ -1382,7 +1418,12 @@ class MainWindow(QMainWindow):
                 return
 
         def save() -> str:
-            eng.copy_files(stems, folder, self._export_stop.is_set)
+            if fmt:
+                clipped = eng.convert_files(files, folder, fmt, self._export_stop.is_set, self._saving.emit)
+                names = [name for name, path in stems.items() if path in clipped]
+                return (tr("Saved {n} stems to {folder}", n=len(stems), folder=d)
+                        + (f". {eng.clipping_warning(names)}" if names else ""))
+            eng.copy_files(files, folder, self._export_stop.is_set)
             return tr("Copied {n} stems to {folder}", n=len(stems), folder=d)
         self._in_background(save, tr("Copying {n} stems…", n=len(stems)))
 

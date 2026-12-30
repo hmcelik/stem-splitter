@@ -23,11 +23,12 @@ import time
 import traceback
 import uuid
 import zlib
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Callable
+from typing import Callable, Iterable, Iterator
 
 import numpy as np
 import soundfile as sf
@@ -452,6 +453,30 @@ def write_audio(path: Path, x: np.ndarray, sr: int, fmt: str) -> Path:
     return path
 
 
+def write_blocks(path: Path, blocks: Iterable[np.ndarray], sr: int, channels: int, fmt: str) -> bool:
+    """Write audio [samples, channels] piece by piece, so that long songs don't have to fit in memory.
+    True when the format clipped it."""
+    ext, subtype = SAVE_FORMATS[fmt]
+    options = {"bitrate_mode": "CONSTANT", "compression_level": 0} if fmt == MP3 else {}
+    rate = save_rate(sr, fmt)
+    if rate != sr:
+        blocks = _resampled(blocks, soxr.ResampleStream(sr, rate, channels, quality="VHQ"), channels)
+    clipped = False
+    with sf.SoundFile(str(path), "w", rate, channels, subtype, format=ext.upper(), **options) as out:
+        for x in blocks:
+            if will_clip(x, fmt):
+                clipped = True
+                x = np.clip(x, -1.0, 1.0)
+            out.write(x)
+    return clipped
+
+
+def _resampled(blocks: Iterable[np.ndarray], stream: soxr.ResampleStream, channels: int) -> Iterator[np.ndarray]:
+    for x in blocks:
+        yield stream.resample_chunk(x)
+    yield stream.resample_chunk(np.zeros((0, channels), np.float32), last=True)
+
+
 def check_output(job: Job, frames: int, channels: int):
     """Raise an error when the stems can't be saved, before the time is spent on splitting."""
     folder = job.output_dir
@@ -529,12 +554,54 @@ def copy_files(files: list[Path], folder: Path, stopped: Callable[[], bool] = la
     with Cancelled."""
     with replacing_files(folder) as tmp:
         for path in files:
-            with open(path, "rb") as src, open(tmp / path.name, "wb") as dst:
-                while chunk := src.read(1 << 22):
-                    if stopped():
-                        raise Cancelled()
-                    dst.write(chunk)
-            shutil.copystat(path, tmp / path.name)
+            _copy(path, tmp / path.name, stopped)
+
+
+def _copy(path: Path, dest: Path, stopped: Callable[[], bool]):
+    with open(path, "rb") as src, open(dest, "wb") as dst:
+        while chunk := src.read(1 << 22):
+            if stopped():
+                raise Cancelled()
+            dst.write(chunk)
+    shutil.copystat(path, dest)
+
+
+def convert_files(files: list[Path], folder: Path, fmt: str, stopped: Callable[[], bool] = lambda: False,
+                  started: Callable[[str], None] = lambda name: None) -> list[Path]:
+    """Save files to a folder in another format: all of them, or none, like copy_files(). `started`
+    gets the name of every new file. Returns the files that the format clipped."""
+    ext, subtype = SAVE_FORMATS[fmt]
+    failed = threading.Event()
+
+    def blocks(src: sf.SoundFile) -> Iterator[np.ndarray]:
+        while len(x := src.read(1 << 16, dtype="float32", always_2d=True)):
+            if stopped() or failed.is_set():
+                raise Cancelled()
+            yield x
+
+    def convert(path: Path) -> bool:
+        dest = output_path(tmp / path.name, fmt)
+        started(dest.name)
+        try:
+            with sf.SoundFile(str(path)) as src:
+                if (src.format, src.subtype) != (ext.upper(), subtype):
+                    return write_blocks(dest, blocks(src), src.samplerate, src.channels, fmt)
+            _copy(path, dest, stopped)      # not written again: that can change the last bit
+            return False
+        except BaseException:
+            failed.set()                    # the others needn't finish
+            raise
+
+    # Several at a time: MP3 takes a while.
+    with replacing_files(folder) as tmp, ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+        jobs = [pool.submit(convert, path) for path in files]
+        wait(jobs, return_when=FIRST_EXCEPTION)
+        for job in jobs:
+            job.cancel()                    # does nothing to finished ones
+        errors = [e for job in jobs if not job.cancelled() and (e := job.exception())]
+        if errors:                          # the reason, not the files that stopped because of it
+            raise next((e for e in errors if not isinstance(e, Cancelled)), errors[0])
+        return [path for path, job in zip(files, jobs) if job.result()]
 
 
 def db(x: float) -> float:

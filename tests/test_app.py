@@ -599,6 +599,130 @@ def test_remove_finished_keeps_the_other_songs_and_the_selection(window):
     assert window.shown is shown and window.queue.currentRow() == 1
 
 
+def names(window):
+    return [s.path.stem for s in window.songs]
+
+
+def move_song(window, row: int, before: int):
+    from PySide6.QtCore import QModelIndex
+    assert window.queue.model().moveRow(QModelIndex(), row, QModelIndex(), before)
+
+
+def test_moving_songs_keeps_the_list_and_the_selection_together(window):
+    window.add_files([Path(f"{n}.wav") for n in "abcd"])
+    window.queue.setCurrentRow(1)
+    shown = window.shown
+    for row, before, order in ((3, 0, "dabc"), (0, 3, "abdc"), (1, 4, "adcb"), (2, 1, "acdb")):
+        move_song(window, row, before)
+        assert "".join(names(window)) == order
+        assert [window.queue.item(i).toolTip() for i in range(4)] == [f"{n}.wav" for n in order]
+        assert window.shown is shown is window.songs[window.queue.currentRow()]
+
+
+def test_alt_and_arrow_keys_move_a_song(window):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    window.add_files([Path(f"{n}.wav") for n in "abc"])
+    for key, order in ((Qt.Key_Up, "abc"), (Qt.Key_Down, "bac"), (Qt.Key_Down, "bca"), (Qt.Key_Down, "bca"),
+                       (Qt.Key_Up, "bac")):
+        QTest.keyClick(window.queue, key, Qt.AltModifier)
+        assert "".join(names(window)) == order and window.shown.path.stem == "a"
+    QTest.keyClick(window.queue, Qt.Key_Down)       # without Alt it still selects
+    assert "".join(names(window)) == "bac" and window.shown.path.stem == "c"
+
+
+def test_waiting_songs_are_split_in_their_new_order(monkeypatch, window, song, tmp_path):
+    import threading
+    songs = [song.with_name(f"{n}.wav") for n in "abcdef"]
+    for p in songs:
+        p.write_bytes(song.read_bytes())
+    reached, go_on = threading.Event(), threading.Event()
+    fake = FakeSeparator()
+    monkeypatch.setattr(window.engine, "_get_separator", lambda *a: fake)
+    window._set_out_dir(tmp_path / "stems")
+    window.preset_cb.setCurrentIndex(window.preset_cb.findData("sw6"))
+    window.add_files(songs[:5])
+    split = []
+    run = window.engine.run
+    monkeypatch.setattr(window.engine, "run", lambda job, p: (split.append(job.input_path.stem), run(job, p))[1])
+
+    def wait_in_second_song():
+        if fake.chunks == 6:
+            reached.set()
+            go_on.wait(20)
+    fake.started = wait_in_second_song
+    window.start()
+    try:
+        wait_for(lambda: reached.is_set() and [s.state for s in window.songs[:2]] == ["done", "running"])
+        move_song(window, 4, 0)             # e to the top, before the finished one
+        move_song(window, 2, 5)             # b, which is being split, to the end
+        assert names(window) == ["e", "a", "c", "d", "b"]
+        window.queue.setCurrentRow(2)
+        window.remove_selected()            # c
+        window.add_files(songs[5:])
+        move_song(window, 4, 0)             # f, which isn't in the queue yet
+        window.queue.setCurrentRow(0)
+        window.start()
+        assert names(window) == ["f", "e", "a", "d", "b"]
+        assert window.cancel_btn.text() == "Cancel all 5"
+    finally:
+        go_on.set()
+        wait_for(lambda: window.worker is None)
+    assert split == ["a", "b", "f", "e", "d"]
+    assert [s.state for s in window.songs] == ["done"] * 5
+    assert [s.result.stems["vocals"].name for s in window.songs] == [f"{n} - vocals.wav" for n in names(window)]
+
+
+def test_a_song_whose_turn_has_come_keeps_it_when_moved(window):
+    from stemsplitter.gui import Worker
+    window.add_files([Path(f"{n}.wav") for n in "abc"])
+    window.running_indices = [0, 1, 2]
+    for s in window.songs:
+        s.job = window._make_job(s.path, Path("out"))
+        s.set("waiting", "Waiting")
+    worker = window.worker = Worker(window.engine, [s.job for s in window.songs])
+    seen = []
+
+    def run(job, progress):
+        if not seen:
+            move_song(window, 0, 3)     # a has begun, but the window hasn't heard of it yet
+            move_song(window, 1, 0)
+        seen.append(job.input_path.stem)
+    window.engine.run = run
+    try:
+        worker.run()
+        assert names(window) == ["c", "b", "a"] and seen == ["a", "c", "b"]
+        assert [window.songs[i].path.stem for i in window.running_indices] == seen
+    finally:
+        window.worker = None
+
+
+def test_dragging_a_song_offers_only_a_move_within_the_list(monkeypatch, window):
+    from PySide6.QtCore import Qt
+    from stemsplitter import widgets
+    window.add_files([Path("a.wav"), Path("b.wav")])
+    drags = []
+    monkeypatch.setattr(widgets.QDrag, "exec", lambda drag, actions: drags.append(
+        (actions, drag.mimeData().formats(), drag.pixmap().isNull())))
+    window.queue.startDrag(Qt.MoveAction)
+    assert drags == [(Qt.MoveAction, window.queue.mimeTypes(), False)]      # no file for other programs
+    assert not window.queue.item(0).flags() & Qt.ItemIsDropEnabled          # between songs, never onto one
+    assert names(window) == ["a", "b"]
+
+
+def test_files_can_still_be_dropped_on_the_song_list(window, song):
+    from PySide6.QtCore import QMimeData, QPoint, Qt, QUrl
+    from PySide6.QtGui import QDragEnterEvent
+    from PySide6.QtWidgets import QApplication
+    window.add_files([Path("a.wav")])
+    window.show()
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(song))])
+    event = QDragEnterEvent(QPoint(20, 20), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+    QApplication.sendEvent(window.queue.viewport(), event)
+    assert event.isAccepted() and window.notice.text() == "Let go to add the songs"
+
+
 def test_drop_reports_empty_and_partial_results(window, tmp_path):
     from unittest.mock import Mock
     from PySide6.QtCore import QMimeData, QUrl
@@ -1504,6 +1628,76 @@ def test_copying_all_stems_leaves_the_window_usable_and_nothing_half_copied(wind
     with pytest.raises(eng.Cancelled):      # closing the window
         eng.copy_files(list(stems.values()), dest, lambda: True)
     assert [p.name for p in dest.iterdir()] == ["one.wav"]
+
+
+def test_export_all_in_another_format(window, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    dest = tmp_path / "export"
+    dest.mkdir()
+    t = np.arange(96000 * 2) / 96000
+    tone = np.sin(2 * np.pi * 440 * t).astype(np.float32)
+    stems = {}
+    for name, x in (("vocals", np.stack([1.3 * tone, 0.2 * tone], 1)), ("bass", 0.5 * tone[:, None])):
+        stems[name] = tmp_path / f"Song Pt.2 - {name}.wav"
+        sf.write(str(stems[name]), x, 96000, subtype="FLOAT")
+    show_stems(window, tmp_path, stems)
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(dest))
+    prompts, seen, notify = [], [], window.notify
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: prompts.append(args[2]) or QMessageBox.No)
+    monkeypatch.setattr(window, "notify", lambda text: (seen.append(text), notify(text)))
+    actions = {a.text(): a for a in window.export_as_menu.actions()}
+    assert list(actions) == [f"{fmt}…" for fmt in eng.SAVE_FORMATS]
+
+    def export(fmt):
+        seen.clear()
+        actions[f"{fmt}…"].trigger()
+        wait_for(lambda: not window._exporting)
+        return [sf.info(str(dest / f"Song Pt.2 - {name}.{eng.SAVE_FORMATS[fmt][0]}")) for name in stems]
+
+    vocals, bass = export(eng.MP3)
+    assert (vocals.format, vocals.samplerate, vocals.channels, bass.channels) == ("MP3", 48000, 2, 1)
+    assert abs(vocals.duration - 2) < 0.001 and abs(bass.duration - 2) < 0.001
+    assert "Saving Song Pt.2 - bass.mp3…" in seen
+    assert "Saved 2 stems" in seen[-1] and "Clipped in the saved format: vocals." in seen[-1]
+
+    vocals, bass = export("WAV 24-bit")
+    assert (vocals.subtype, vocals.samplerate, bass.channels) == ("PCM_24", 96000, 1) and not prompts
+    np.testing.assert_allclose(sf.read(str(dest / "Song Pt.2 - bass.wav"))[0], 0.5 * tone, atol=1e-6)
+
+    before = {p.name: p.read_bytes() for p in dest.iterdir()}
+    export("WAV 32-bit float")                  # would replace the 24-bit files: declined
+    assert len(prompts) == 1 and "2" in prompts[0]
+    assert {p.name: p.read_bytes() for p in dest.iterdir()} == before
+
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(tmp_path))
+    warnings, originals = [], {p: p.read_bytes() for p in stems.values()}
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: warnings.append(a[2]))
+    actions["WAV 16-bit…"].trigger()            # never over the stems themselves
+    assert warnings and not window._exporting
+    actions["FLAC 24-bit…"].trigger()           # but next to them is fine
+    wait_for(lambda: not window._exporting)
+    assert (tmp_path / "Song Pt.2 - bass.flac").exists() and len(prompts) == 1
+    assert {p: p.read_bytes() for p in stems.values()} == originals
+
+
+def test_converting_leaves_nothing_half_done_and_copies_what_already_fits(tmp_path):
+    x = np.random.default_rng(0).uniform(-1, 1, (100000, 2))
+    files = [tmp_path / "a.wav", tmp_path / "b.wav"]
+    sf.write(str(files[0]), x, 44100, subtype="PCM_16")
+    sf.write(str(files[1]), x, 44100, subtype="FLOAT")
+    dest = tmp_path / "out"
+    assert eng.convert_files(files, dest, "WAV 16-bit") == []
+    assert (dest / "a.wav").read_bytes() == files[0].read_bytes()
+    assert sf.info(str(dest / "b.wav")).subtype == "PCM_16"
+
+    before = {p.name: p.read_bytes() for p in dest.iterdir()}
+    names = []
+    with pytest.raises(eng.Cancelled):          # closing the window during the second file
+        eng.convert_files(files, dest, "WAV 24-bit", lambda: len(names) == 2, names.append)
+    files[1].write_bytes(b"damaged")
+    with pytest.raises(sf.LibsndfileError):     # the reason, not that the other file stopped
+        eng.convert_files(files, dest, "WAV 24-bit")
+    assert {p.name: p.read_bytes() for p in dest.iterdir()} == before
 
 
 def test_the_model_is_dropped_some_time_after_a_batch(monkeypatch, window, song, tmp_path):
