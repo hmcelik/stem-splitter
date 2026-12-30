@@ -498,6 +498,69 @@ def test_remove_finished_songs_during_a_batch(monkeypatch, window, song, tmp_pat
     assert all(p.exists() for p in [*songs, *stems])
 
 
+def test_remove_a_waiting_song_during_a_batch(monkeypatch, window, song, tmp_path):
+    import threading
+    songs = [song, *(song.with_name(n) for n in ("b.wav", "c.wav", "d.wav"))]
+    for p in songs[1:]:
+        p.write_bytes(song.read_bytes())
+    reached, go_on = threading.Event(), threading.Event()
+    fake = FakeSeparator()
+    monkeypatch.setattr(window.engine, "_get_separator", lambda *a: fake)
+    out = tmp_path / "stems"
+    window._set_out_dir(out)
+    window.preset_cb.setCurrentIndex(window.preset_cb.findData("sw6"))
+    window.add_files(songs)
+
+    def wait_in_first_song():
+        if fake.chunks == 1:
+            reached.set()
+            go_on.wait(20)
+    fake.started = wait_in_first_song
+    window.start()
+    try:
+        wait_for(lambda: reached.is_set() and window.songs[0].state == "running")
+        assert not window.remove_btn.isEnabled()
+        window.remove_selected()            # the song that is being split stays
+        assert len(window.songs) == 4
+        window.queue.setCurrentRow(1)
+        assert window.remove_btn.isEnabled()
+        window.remove_selected()
+        assert [s.path.name for s in window.songs] == ["song.wav", "c.wav", "d.wav"]
+        assert window.queue.count() == 3 and window.shown is window.songs[window.queue.currentRow()]
+        assert window.cancel_btn.text() == "Cancel all 3"
+    finally:
+        go_on.set()
+        wait_for(lambda: window.worker is None)
+    assert [(s.path.name, s.state) for s in window.songs] == [(n, "done") for n in ("song.wav", "c.wav", "d.wav")]
+    assert [s.result.stems["vocals"].name for s in window.songs] == [f"{n} - vocals.wav" for n in ("song", "c", "d")]
+    assert fake.chunks == 15 and not (out / "b").exists() and songs[1].exists()
+
+
+def test_a_song_whose_turn_has_come_is_not_removed(window):
+    from stemsplitter.gui import Worker
+    window.add_files([Path("a.wav"), Path("b.wav")])
+    window.running_indices = [0, 1]
+    for s in window.songs:
+        s.job = window._make_job(s.path, Path("out"))
+        s.set("waiting", "Waiting")
+    worker = Worker(window.engine, [s.job for s in window.songs])
+    window.worker = worker
+    seen = []
+
+    def run(job, progress):
+        window.remove_selected()        # a has begun, but the window hasn't heard of it yet
+        seen.append((job.input_path.name, [s.path.name for s in window.songs]))
+        window.queue.setCurrentRow(1)
+        window.remove_selected()
+    window.engine.run = run
+    try:
+        worker.run()
+    finally:
+        window.worker = None
+    assert seen == [("a.wav", ["a.wav", "b.wav"])]
+    assert [s.path.name for s in window.songs] == ["a.wav"]
+
+
 def test_remove_finished_keeps_the_other_songs_and_the_selection(window):
     window.add_files([Path(f"{n}.wav") for n in "abcde"])
     window.queue.setCurrentRow(3)

@@ -73,12 +73,22 @@ class Worker(QObject):
     def __init__(self, engine: eng.Engine, jobs: list[eng.Job]):
         super().__init__()
         self.engine = engine
-        self.jobs = jobs
+        self.jobs = jobs            # None: taken out before its turn
+        self._begun = -1            # index of the last job that was started
+        self._lock = threading.Lock()
         self._stop = False
 
     def stop(self):
         self._stop = True
         self.engine.cancel()
+
+    def skip(self, i: int) -> bool:
+        """Take out a job that hasn't started. False when it's too late. Called from the window's thread."""
+        with self._lock:
+            if i <= self._begun:
+                return False
+            self.jobs[i] = None
+            return True
 
     def run(self):
         handler = QtLogHandler(self.log)
@@ -86,9 +96,14 @@ class Worker(QObject):
         root = logging.getLogger()
         root.addHandler(handler)
         try:
-            for i, job in enumerate(self.jobs):
+            for i, _ in enumerate(self.jobs):
                 if self._stop:
                     break
+                with self._lock:
+                    self._begun = i
+                    job = self.jobs[i]
+                if job is None:
+                    continue
                 try:
                     res = self.engine.run(job, lambda f, m, i=i: self.progress.emit(i, f, m))
                     self.job_done.emit(i, res)
@@ -696,9 +711,14 @@ class MainWindow(QMainWindow):
         self.queue.setFocus()
         self._refresh_buttons()
 
+    def _removable(self, r: int) -> bool:
+        """Not a song that is being split, or was in this batch. "Remove finished songs" takes those."""
+        return r >= 0 and (r not in self.running_indices or self.songs[r].state == "waiting")
+
     def remove_selected(self):
         r = self.queue.currentRow()
-        if r >= 0 and r not in self.running_indices:
+        if self._removable(r) and (r not in self.running_indices or
+                                   self.worker.skip(self.running_indices.index(r))):
             self._remove([r])
 
     def _finished_rows(self) -> list[int]:
@@ -729,7 +749,7 @@ class MainWindow(QMainWindow):
             return
         menu = QMenu(self)
         a = menu.addAction("Remove from the list", self.remove_selected)
-        a.setEnabled(self.queue.currentRow() not in self.running_indices)
+        a.setEnabled(self._removable(self.queue.currentRow()))
         menu.addAction("Remove finished songs", self.remove_finished).setEnabled(bool(self._finished_rows()))
         menu.exec(self.queue.mapToGlobal(pos))
 
@@ -815,10 +835,13 @@ class MainWindow(QMainWindow):
     def _on_progress(self, j: int, frac: float, msg: str):
         i = self.running_indices[j]
         s = self.songs[i]
-        if s.state != "running":
+        begins = s.state != "running"
+        if begins:
             s.started = time.monotonic()
             s.time_left = TimeLeft()
         s.set("running", msg)
+        if begins:
+            self._refresh_buttons()     # it can't be removed any more
         s.progress = frac
         if m := PASS.fullmatch(msg):
             s.time_left.update(time.monotonic(), int(m[1]), int(m[2]), int(m[4]) / 100 if m[4] else None)
@@ -960,7 +983,7 @@ class MainWindow(QMainWindow):
         self.export_mix_act.setEnabled(not self._exporting)
         self.export_mix_act.setText("Saving a file…" if self._exporting else "Mix as one file…")
         self.export_btn.setEnabled(mixing); self.open_folder_btn.setEnabled(mixing)
-        self.remove_btn.setEnabled(bool(s) and not busy)
+        self.remove_btn.setEnabled(self._removable(self.queue.currentRow()))
         for b in (self.play_btn, self.start_btn, self.loop_btn):
             b.setEnabled(bool(s))
         self.songs_label.setText(f"Songs ({len(self.songs)})" if self.songs else "Songs")
@@ -971,7 +994,7 @@ class MainWindow(QMainWindow):
         self.go_btn.setText(("Add %s to the queue" % (f"{n} songs" if batch else "song")) if self.worker and not busy
                             else f"Split all {n} songs" if batch
                             else "Split again" if s and s.state == "done" else "Split stems")
-        waiting = len(self.running_indices)
+        waiting = sum(i is not None for i in self.running_indices)
         if not self._cancelled or not self.worker:
             self.cancel_btn.setText(f"Cancel all {waiting}" if waiting > 1 else "Cancel")
         failed = bool(s) and s.state == "failed"
