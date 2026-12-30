@@ -33,6 +33,9 @@ import numpy as np
 import soundfile as sf
 import soxr
 
+from . import i18n
+from .i18n import N_, UserError, tr
+
 log = logging.getLogger("stemsplitter")
 
 MODEL_SR = 44100
@@ -104,9 +107,9 @@ DEMUCS_FT = "htdemucs_ft.yaml"                  # vocals, drums, bass, other
 
 # Dedicated vocal models usable in "Maximum quality" mode (filename -> label)
 VOCAL_MODELS: dict[str, str] = {
-    "model_bs_roformer_ep_317_sdr_12.9755.ckpt": "BS-RoFormer 1297 (viperx) - best SDR, clean",
+    "model_bs_roformer_ep_317_sdr_12.9755.ckpt": N_("BS-RoFormer 1297 (viperx) - best SDR, clean"),
     "bs_roformer_vocals_resurrection_unwa.ckpt": "BS-RoFormer Resurrection (unwa)",
-    "mel_band_roformer_vocals_becruily.ckpt": "Mel-RoFormer Vocals (becruily) - fuller sound",
+    "mel_band_roformer_vocals_becruily.ckpt": N_("Mel-RoFormer Vocals (becruily) - fuller sound"),
     "mel_band_roformer_vocals_fv4_gabox.ckpt": "Mel-RoFormer Vocals FV4 (Gabox)",
 }
 DEFAULT_VOCAL_MODEL = "model_bs_roformer_ep_317_sdr_12.9755.ckpt"
@@ -117,6 +120,19 @@ DEREVERB_MODEL = "dereverb_mel_band_roformer_anvuew_sdr_19.1729.ckpt"  # vocal -
 DRUMSEP_MODEL = "MDX23C-DrumSep-aufr33-jarredou.ckpt"                 # drums -> kit pieces
 DRUM_PIECES = {"kick": "kick", "snare": "snare", "toms": "toms", "hh": "hi-hat",
                "ride": "ride", "crash": "crash"}
+
+# Names of the stems for the window. In the files' names they stay English.
+STEM_NAMES = (
+    N_("Vocals"), N_("Drums"), N_("Bass"), N_("Guitar"), N_("Piano"), N_("Other"), N_("Instrumental"),
+    N_("Lead vocals"), N_("Backing vocals"), N_("Vocals dry"), N_("Vocals reverb"), N_("Lead vocals dry"),
+    N_("Lead vocals reverb"), N_("Kick"), N_("Snare"), N_("Toms"), N_("Hi-hat"), N_("Ride"), N_("Crash"),
+    N_("Residual"), N_("Original"), N_("Mix"),
+)
+
+
+def stem_name(name: str) -> str:
+    """The name of a stem inside a sentence, in the window's language."""
+    return name if i18n.language == "en" else tr(name[:1].upper() + name[1:])
 
 
 @dataclass(frozen=True)
@@ -129,31 +145,31 @@ class Preset:
 
 PRESETS: dict[str, Preset] = {p.key: p for p in [
     Preset("max6", "6 stems - Maximum quality",
-           "Dedicated vocal model first, then BS-RoFormer SW on the instrumental. Slowest, best.",
+           N_("Dedicated vocal model first, then BS-RoFormer SW on the instrumental. Slowest, best."),
            ("vocals", "drums", "bass", "guitar", "piano", "other")),
     Preset("sw6", "6 stems - BS-RoFormer SW",
-           "Single pass, one model for all six stems. Great quality, ~2x faster than Maximum.",
+           N_("Single pass, one model for all six stems. Great quality, ~2x faster than Maximum."),
            ("vocals", "drums", "bass", "guitar", "piano", "other")),
     Preset("demucs4", "4 stems - HTDemucs FT",
-           "Classic Demucs fine-tuned. Lower VRAM, works OK on CPU.",
+           N_("Classic Demucs fine-tuned. Lower VRAM, works OK on CPU."),
            ("vocals", "drums", "bass", "other")),
     Preset("vox2", "2 stems - Vocals / Instrumental",
-           "Vocal model only; instrumental is the exact remainder (mix - vocals).",
+           N_("Vocal model only; instrumental is the exact remainder (mix - vocals)."),
            ("vocals", "instrumental")),
 ]}
 
 QUALITY = {
     # label: (roformer overlap, demucs shifts)
-    "Fast": (2, 1),
-    "Standard": (4, 1),
-    "High": (8, 2),
-    "Extreme": (16, 5),
+    N_("Fast"): (2, 1),
+    N_("Standard"): (4, 1),
+    N_("High"): (8, 2),
+    N_("Extreme"): (16, 5),
 }
 
 PRECISIONS = {
     # label: key
-    "Full (FP32)": "fp32",
-    "Fast (FP16)": "fp16",
+    N_("Full (FP32)"): "fp32",
+    N_("Fast (FP16)"): "fp16",
 }
 
 # Models that are not RoFormers: native FP16 is not supported for them in audio-separator,
@@ -348,7 +364,7 @@ def load_audio(path: Path) -> tuple[np.ndarray, int]:
     except Exception:
         pass
     if not path.is_file():
-        raise RuntimeError(f"{path.name} can't be found. Was it moved or renamed?")
+        raise UserError("{file} can't be found. Was it moved or renamed?", file=path.name)
     # Fallback: decode anything (mp3/m4a/aac/ogg/...) with ffmpeg to float WAV.
     ffmpeg = ensure_ffmpeg()
     with tempfile.TemporaryDirectory() as td:
@@ -360,7 +376,7 @@ def load_audio(path: Path) -> tuple[np.ndarray, int]:
         r = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", creationflags=flags)
         if r.returncode != 0:
             log.warning("ffmpeg could not decode %s: %s", path.name, r.stderr.strip())
-            raise RuntimeError(f"{path.name} can't be read. It may be damaged or not an audio file.")
+            raise UserError("{file} can't be read. It may be damaged or not an audio file.", file=path.name)
         data, sr = sf.read(str(tmp), dtype="float32", always_2d=True)
     return np.ascontiguousarray(data.T), sr
 
@@ -413,10 +429,8 @@ def will_clip(x: np.ndarray, fmt: str) -> bool:
 
 
 def clipping_warning(names: list[str]) -> str:
-    return (
-        f"Clipped in the saved format: {', '.join(names)}. "
-        "Use WAV 32-bit float to keep the full level."
-    )
+    return tr("Clipped in the saved format: {stems}. Use WAV 32-bit float to keep the full level.",
+              stems=", ".join(map(stem_name, names)))
 
 
 def write_audio(path: Path, x: np.ndarray, sr: int, fmt: str) -> Path:
@@ -438,8 +452,8 @@ def check_output(job: Job, frames: int, channels: int):
     folder = job.output_dir
     longest = max(_length(os.path.abspath(stem_path(job, name))) for name in expected_stems(job)[0])
     if longest + _TEMP_FOLDERS > _max_path():
-        raise RuntimeError(f"Can't save to the output folder {folder}: its path is too long. "
-                           "Choose one with a shorter path.")
+        raise UserError("Can't save to the output folder {folder}: its path is too long. "
+                        "Choose one with a shorter path.", folder=folder)
     is_new = not folder.exists()
     probe = folder / f".{uuid.uuid4().hex[:8]}"
     try:
@@ -449,14 +463,16 @@ def check_output(job: Job, frames: int, channels: int):
         if is_new:
             folder.rmdir()
     except OSError as e:
-        raise RuntimeError(f"Can't save to the output folder {folder}: {e.strerror or e}") from e
+        raise UserError("Can't save to the output folder {folder}: {reason}",
+                        folder=folder, reason=e.strerror or e) from e
     ext, subtype = OUTPUT_FORMATS[job.output_format]
     size = frames * channels * {"FLOAT": 4, "PCM_24": 3, "PCM_16": 2}[subtype] * len(expected_stems(job)[0])
     if ext == "flac":
         size //= 4      # depends on the music; rather too little than refusing what would fit
     if size > free:
-        raise RuntimeError(f"Not enough free space for the stems: they need about {size / 1e6:,.0f} MB "
-                           f"and {free / 1e6:,.0f} MB is left in {folder}")
+        raise UserError("Not enough free space for the stems: they need about {size} MB "
+                        "and {free} MB is left in {folder}",
+                        size=f"{size / 1e6:,.0f}", free=f"{free / 1e6:,.0f}", folder=folder)
 
 
 def _move(src: Path, dst: Path):
@@ -653,20 +669,20 @@ class Engine:
             if kind == "cuda":
                 return f"CUDA - {torch.cuda.get_device_name(0)} ({gb:.0f} GB)"
             if kind == "mps":
-                return f"Apple GPU - {_mac_chip()} ({gb:.0f} GB shared memory)"
-            return "CPU (slow)" if IS_MAC else "CPU (slow - an NVIDIA GPU is strongly recommended)"
+                return tr("Apple GPU - {chip} ({gb} GB shared memory)", chip=_mac_chip(), gb=round(gb))
+            return tr("CPU (slow)") if IS_MAC else tr("CPU (slow - an NVIDIA GPU is strongly recommended)")
         except Exception as e:  # pragma: no cover
-            return f"unknown ({e})"
+            return tr("unknown ({reason})", reason=e)
 
     def run(self, job: Job, progress: Callable[[float, str], None] | None = None) -> Result:
         self._cancel.clear()
         prog = progress or (lambda f, m: None)
         preset = PRESETS[job.preset]
 
-        prog(0.02, "Loading audio")
+        prog(0.02, N_("Loading audio"))
         mix, sr = load_audio(job.input_path)
         if mix.size == 0:
-            raise RuntimeError(f"{job.input_path.name} contains no audio")
+            raise UserError("{file} contains no audio", file=job.input_path.name)
         # A single NaN or infinity would spread through the level and the models to every stem.
         damaged = ~np.isfinite(mix)
         if damaged.any():
@@ -711,7 +727,7 @@ class Engine:
         arrays: dict[str, np.ndarray] = dict(stems44)
 
         if job.split_vocals and "vocals" in arrays:
-            self._stage(prog, "Lead / backing vocals")
+            self._stage(prog, N_("Lead / backing vocals"))
             lead = self._target(KARAOKE_MODEL, arrays["vocals"], job, overlap, shifts, ("vocals", "lead"))
             self._replace(layout, arrays, "vocals",
                           {"lead vocals": lead, "backing vocals": arrays["vocals"] - lead}, job.keep_full)
@@ -725,14 +741,14 @@ class Engine:
                               {f"{key} dry": dry, f"{key} reverb": arrays[key] - dry}, job.keep_full)
 
         if job.split_drums and "drums" in arrays:
-            self._stage(prog, "Drum kit (kick, snare, toms, hi-hat, ride, crash)")
+            self._stage(prog, N_("Drum kit (kick, snare, toms, hi-hat, ride, crash)"))
             d = self._run_model(DRUMSEP_MODEL, arrays["drums"], job, overlap, shifts)
             pieces = {DRUM_PIECES[k]: d[k] for k in DRUM_PIECES if k in d}
             # What DrumSep leaves unassigned is still drums: give it to the stem it sounds
             # most like would be guesswork, so it goes to the global leftover.
             self._replace(layout, arrays, "drums", pieces, job.keep_full)
 
-        prog(0.92, "Writing stems")
+        prog(0.92, N_("Writing stems"))
         result = Result(sample_rate=sr)
 
         # Back to the original sample rate and level.
@@ -766,7 +782,7 @@ class Engine:
                 result.stems[name] = out
                 if kind == "full":
                     result.full_stems.add(name)
-        prog(1.0, "Done")
+        prog(1.0, N_("Done"))
         return result
 
     # -- internals ------------------------------------------------------------------
@@ -932,24 +948,25 @@ class Engine:
         # Only here, after the except block, nothing holds on to what the model had in memory.
         # Without this, the next song would run out of memory too.
         self.release()
-        raise RuntimeError(problem)
+        raise problem
 
     @classmethod
-    def _explain(cls, error: BaseException, model_file: str, job: Job) -> str:
-        """What to do about an error from a model, in plain words. Empty when there's no better text."""
+    def _explain(cls, error: BaseException, model_file: str, job: Job) -> UserError | None:
+        """What to do about an error from a model, in plain words. None when there's no better text."""
         e: BaseException | None = error
         while e is not None:
             if "out of memory" in str(e).lower():
                 if job.precision != "fp16" and any(cls._precision_flags(replace(job, precision="fp16"), model_file)):
-                    return ("The GPU ran out of memory. Set the precision to FP16, which takes about half, "
-                            "and close other apps that use the GPU, such as games and browsers.")
-                return ("The GPU ran out of memory. Close other apps that use it, such as games and browsers, "
-                        "and try again.")
+                    return UserError(
+                        "The GPU ran out of memory. Set the precision to FP16, which takes about half, "
+                        "and close other apps that use the GPU, such as games and browsers.")
+                return UserError("The GPU ran out of memory. Close other apps that use it, such as games and browsers, "
+                                 "and try again.")
             e = e.__cause__ or e.__context__
         if isinstance(error, SystemExit):
-            return (f"The model {model_file} couldn't be loaded. Its file may be damaged: delete it from "
-                    f"{models_dir()} and try again to download it once more.")
-        return ""
+            return UserError("The model {file} couldn't be loaded. Its file may be damaged: delete it from "
+                             "{folder} and try again to download it once more.", file=model_file, folder=models_dir())
+        return None
 
     def _load_and_run(self, model_file: str, mix44: np.ndarray, job: Job,
                       overlap: int, shifts: int, complement: bool) -> dict[str, np.ndarray]:

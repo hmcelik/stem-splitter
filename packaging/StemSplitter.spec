@@ -7,13 +7,17 @@ from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy
 
 ROOT = Path(SPECPATH).parent
 sys.path.insert(0, str(ROOT))
-from stemsplitter import __version__  # noqa: E402
+from stemsplitter import __version__, i18n  # noqa: E402
+
+APPLE = {"zh_CN": "zh-Hans", "zh_TW": "zh-Hant"}
+LANGUAGES = [APPLE.get(code, code.replace("_", "-")) for code in i18n.available()]
 
 datas = collect_data_files("audio_separator")          # model lists and checksums
 datas += collect_data_files("imageio_ffmpeg")          # the ffmpeg binary
 datas += copy_metadata("audio-separator") + copy_metadata("onnxruntime")
 datas += copy_metadata("imageio-ffmpeg")
 datas += [(str(ROOT / "stemsplitter" / "assets"), "stemsplitter/assets")]
+datas += [(str(ROOT / "stemsplitter" / "languages"), "stemsplitter/languages")]
 datas += [(str(ROOT / "LICENSE"), "."), (str(ROOT / "build" / "THIRD_PARTY_LICENSES.txt"), ".")]
 
 # audio-separator imports its model architectures by name at runtime.
@@ -43,6 +47,8 @@ app = BUNDLE(
     info_plist={
         "CFBundleName": "Stem Splitter",
         "CFBundleDisplayName": "Stem Splitter",
+        "CFBundleDevelopmentRegion": "en",
+        "CFBundleLocalizations": LANGUAGES,         # for the system's own dialogs
         "LSMinimumSystemVersion": "14.0",
         "LSApplicationCategoryType": "public.app-category.music",
         "NSHighResolutionCapable": True,

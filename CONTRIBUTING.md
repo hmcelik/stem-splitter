@@ -76,12 +76,25 @@ stemsplitter/gui.py       main window (PySide6)
 stemsplitter/widgets.py   drawn parts: song list, timeline, tracks, faders, meters
 stemsplitter/player.py    plays the stems in sync
 stemsplitter/theme.py     colors, fonts, style sheet
+stemsplitter/i18n.py      languages of the window
+stemsplitter/languages/   one file with translations per language
 setup.bat / run.bat       installer and launcher (Windows)
 setup.sh / run.sh         the same for running from source on a Mac
 packaging/                Mac app and .dmg build
 tests/                    fast tests and end-to-end smoke test
 .github/workflows/        checks and release packaging
 ```
+
+## Translations
+
+Every language of the window is one file in `stemsplitter/languages/`, with the English text on the left and the translation on the right. You can edit it right on GitHub.
+
+- **Something sounds wrong?** Fix the text on the right and open a pull request. Native speakers are very welcome here.
+- **A new language?** Copy one of the files, name it after the language's code (`nl.json`, `vi.json`) and put the language's own name at `_name`. It then shows up in the ••• menu by itself.
+- Keep the parts in braces, such as `{n}` or `{file}`, as they are. The app fills them in.
+- The names of tracks and settings have little room, so keep them about as short as the English ones.
+
+In the code, put a new text for the window in `tr("...")`. You don't have to translate it: a missing text is shown in English, and `python -m stemsplitter.i18n` lists what is missing. The log, the command line and the names of saved files stay in English.
 
 ## Pull requests
 

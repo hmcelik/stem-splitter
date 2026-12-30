@@ -20,6 +20,7 @@ from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QMediaDevices
 
 from . import engine as eng
+from .i18n import tr
 
 BUFFER_SECONDS = 0.2
 MASTER = "*"        # the sum of all stems, in the levels
@@ -141,7 +142,7 @@ class _Feeder(QObject):
             try:
                 self.mixer = StemMixer(paths)
             except Exception as e:
-                self.failed.emit(f"Couldn't open the stems: {e}")
+                self.failed.emit(tr("Couldn't open the stems: {reason}", reason=e))
 
     @Slot()
     def play(self):
@@ -183,7 +184,7 @@ class _Feeder(QObject):
     def _open_sink(self) -> tuple[QAudioSink, QAudioFormat]:
         device = QMediaDevices.defaultAudioOutput()
         if device.isNull():
-            raise RuntimeError("No sound output found. Connect speakers or headphones and try again.")
+            raise RuntimeError(tr("No sound output found. Connect speakers or headphones and try again."))
         fmt = QAudioFormat()
         fmt.setSampleRate(self.mixer.rate)
         fmt.setChannelCount(2)
@@ -204,7 +205,7 @@ class _Feeder(QObject):
             self.sink, self.fmt = self._open_sink()
             self.out = self.sink.start()
             if self.out is None or self._sink_error():
-                raise RuntimeError("The sound output couldn't be opened.")
+                raise RuntimeError(tr("The sound output couldn't be opened."))
         except Exception as e:
             self.sink = None
             self.failed.emit(str(e))
@@ -258,7 +259,7 @@ class _Feeder(QObject):
             self._stop_sink()
             self.mixer.seek(at)
             self.playing.emit(False)
-            self.failed.emit("The sound output stopped. Press play to try again.")
+            self.failed.emit(tr("The sound output stopped. Press play to try again."))
             return
         if self.finished and not self.pending and self.silent_at is None:
             self.silent_at = time.monotonic() + self._queued() + 0.05

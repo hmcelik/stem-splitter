@@ -37,6 +37,7 @@ DMG="dist/StemSplitter-v$VERSION-macos-arm64.dmg"
     packaging/StemSplitter.spec
 
 codesign --verify --deep --strict "$APP"
+[ -n "$(find "$APP" -path "*/stemsplitter/languages/tr.json")" ] || { echo "The translations are missing in the app." >&2; exit 1; }
 
 NOTARY=(--keychain-profile "${NOTARY_PROFILE:-}")
 [ -z "${NOTARY_KEYCHAIN:-}" ] || NOTARY+=(--keychain "$NOTARY_KEYCHAIN")

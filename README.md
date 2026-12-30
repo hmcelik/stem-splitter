@@ -75,6 +75,7 @@ The first start installs everything automatically: Python if it's missing, then 
 - **Drag a track's name straight into your DAW**, or right-click it for **Save as…** (WAV 32f / WAV 24 / FLAC 24 / MP3). Copying all stems asks once before replacing any files.
 - **Export the mix** as one file (WAV, FLAC or MP3) with the current mute, solo and levels, for example a karaoke version or a drumless practice track.
 - Batch processing in the background with live progress, and settings remembered between sessions.
+- **In your language.** The window follows the language of your computer, and you can pick another one in the ••• menu: English, Español, Português, Français, Deutsch, Italiano, Polski, Türkçe, Русский, Українська, العربية, हिन्दी, Bahasa Indonesia, 日本語, 한국어, 简体中文 or 繁體中文. [Fixing or adding a translation](CONTRIBUTING.md#translations) needs no programming.
 - Command-line mode for scripting.
 
 ## Separation modes

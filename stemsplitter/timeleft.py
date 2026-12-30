@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import math
 
+from .i18n import tr
+
 
 class TimeLeft:
     """Estimate for one song. A split consists of passes, each with a model that is loaded first.
@@ -57,8 +59,9 @@ class TimeLeft:
             minutes = self._shown           # no flicker between two numbers
         self._shown = minutes
         if minutes == 1:
-            return "less than a minute left"
+            return tr("less than a minute left")
         if minutes < 60:
-            return f"about {minutes} min left"
+            return tr("about {minutes} min left", minutes=minutes)
         hours, rest = divmod(5 * round(minutes / 5), 60)
-        return f"about {hours} h {rest} min left" if rest else f"about {hours} h left"
+        return (tr("about {hours} h {minutes} min left", hours=hours, minutes=rest) if rest
+                else tr("about {hours} h left", hours=hours))

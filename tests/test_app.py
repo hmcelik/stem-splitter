@@ -1780,3 +1780,105 @@ def test_play_pressed_during_decode_keeps_playing_with_the_copy(monkeypatch, win
     finally:
         gate.set()
         window.close()
+
+
+# -- languages ------------------------------------------------------------------------
+
+@pytest.fixture
+def language():
+    """Shows the window in a language, and in English again after the test."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+    from stemsplitter import gui, i18n
+    app = QApplication.instance() or QApplication([])
+    before = set(app.findChildren(gui.QTranslator))
+    yield lambda code: gui.set_language(app, code)
+    for t in set(app.findChildren(gui.QTranslator)) - before:
+        app.removeTranslator(t)
+    i18n.use("en")
+    app.setLayoutDirection(Qt.LeftToRight)
+
+
+def translations():
+    from stemsplitter import i18n
+    return sorted(set(i18n.available()) - {"en"})
+
+
+@pytest.mark.parametrize("code", translations())
+def test_translations_fit_the_code(code):
+    """Missing texts are shown in English, so they don't fail: `python -m stemsplitter.i18n` lists them."""
+    import re
+    from stemsplitter import i18n
+    texts = i18n.read(code)
+    assert texts.pop(i18n.NAME)
+    for english, text in texts.items():
+        assert text.strip(), english
+        assert sorted(re.findall(r"{.*?}", text)) == sorted(re.findall(r"{.*?}", english)), english
+
+
+@pytest.mark.parametrize("system, expected", [
+    (["tr-TR", "en-US"], "tr"), (["pt-PT"], "pt_BR"), (["es-419", "en"], "es"), (["zh-Hans-CN"], "zh_CN"),
+    (["zh-Hant-HK"], "zh_TW"), (["zh-TW"], "zh_TW"), (["zh"], "zh_CN"), (["en-GB", "tr-TR"], "en"),
+    (["xx-XX", "de-AT"], "de"), (["xx"], "en"), ([], "en"),
+])
+def test_the_system_language_is_used(system, expected):
+    from stemsplitter import i18n
+    assert i18n.best(system, i18n.available()) == expected
+
+
+@pytest.mark.parametrize("code", translations())
+def test_the_window_works_in_every_language(window, language, song, code):
+    from stemsplitter import gui, i18n
+    language(code)
+    w = gui.MainWindow()
+    try:
+        assert i18n.language == code and w.go_btn.text() == i18n.tr("Split stems")
+        w.preset_cb.setCurrentIndex(w.preset_cb.findData("max6"))
+        w.add_files([song])
+        assert w._make_job(song, song.parent).quality in eng.QUALITY
+        w.songs[0].set("running", "Pass 1/2 - Removing reverb from lead vocals - downloading 312 of 640 MB")
+        w.current = w.songs[0]
+        w._show_progress()
+        assert "312" in w.status.text() and "Removing" not in w.status.text()
+    finally:
+        w.close()
+
+
+def test_settings_survive_another_language(window, language):
+    from stemsplitter import gui
+    window.quality_cb.setCurrentIndex(window.quality_cb.findData("Extreme"))
+    window._save_settings()
+    language("tr")
+    w = gui.MainWindow()
+    assert w.quality_cb.currentData() == "Extreme" and w.quality_cb.currentText() != "Extreme"
+    w.close()
+
+
+def test_questions_have_translated_buttons(window, language):
+    from PySide6.QtWidgets import QMessageBox
+    for code, yes in (("tr", "Evet"), ("hi", "हाँ")):       # Qt has its own texts for the first only
+        language(code)
+        box = QMessageBox(QMessageBox.Question, "", "", QMessageBox.Yes | QMessageBox.No)
+        assert box.button(QMessageBox.Yes).text().replace("&", "") == yes
+
+
+def test_choosing_a_language_in_the_menu(window, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from stemsplitter import gui, i18n
+    said = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *a: said.append(a[2]))
+    menu = window.menu_actions[-1].menu()
+    next(a for a in menu.actions() if a.text() == "Türkçe").trigger()
+    assert len(said) == 1 and "Yeni dil" in said[0]
+    assert gui.choose_language(window.settings) == "tr" and i18n.language == "en"      # from the next start on
+    window.settings.setValue("language", "gone")
+    assert gui.choose_language(window.settings) in i18n.available()
+
+
+def test_the_command_line_and_the_log_stay_english(language, tmp_path):
+    language("tr")
+    with pytest.raises(eng.UserError) as e:
+        eng.load_audio(tmp_path / "a.wav")
+    from stemsplitter import i18n
+    assert str(e.value) == "a.wav can't be found. Was it moved or renamed?"
+    assert i18n.explain(e.value).startswith("a.wav bulunamadı")
