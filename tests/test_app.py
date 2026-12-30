@@ -1506,6 +1506,76 @@ def test_copying_all_stems_leaves_the_window_usable_and_nothing_half_copied(wind
     assert [p.name for p in dest.iterdir()] == ["one.wav"]
 
 
+def test_export_all_in_another_format(window, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    dest = tmp_path / "export"
+    dest.mkdir()
+    t = np.arange(96000 * 2) / 96000
+    tone = np.sin(2 * np.pi * 440 * t).astype(np.float32)
+    stems = {}
+    for name, x in (("vocals", np.stack([1.3 * tone, 0.2 * tone], 1)), ("bass", 0.5 * tone[:, None])):
+        stems[name] = tmp_path / f"Song Pt.2 - {name}.wav"
+        sf.write(str(stems[name]), x, 96000, subtype="FLOAT")
+    show_stems(window, tmp_path, stems)
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(dest))
+    prompts, seen, notify = [], [], window.notify
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: prompts.append(args[2]) or QMessageBox.No)
+    monkeypatch.setattr(window, "notify", lambda text: (seen.append(text), notify(text)))
+    actions = {a.text(): a for a in window.export_as_menu.actions()}
+    assert list(actions) == [f"{fmt}…" for fmt in eng.SAVE_FORMATS]
+
+    def export(fmt):
+        seen.clear()
+        actions[f"{fmt}…"].trigger()
+        wait_for(lambda: not window._exporting)
+        return [sf.info(str(dest / f"Song Pt.2 - {name}.{eng.SAVE_FORMATS[fmt][0]}")) for name in stems]
+
+    vocals, bass = export(eng.MP3)
+    assert (vocals.format, vocals.samplerate, vocals.channels, bass.channels) == ("MP3", 48000, 2, 1)
+    assert abs(vocals.duration - 2) < 0.001 and abs(bass.duration - 2) < 0.001
+    assert "Saving Song Pt.2 - bass.mp3…" in seen
+    assert "Saved 2 stems" in seen[-1] and "Clipped in the saved format: vocals." in seen[-1]
+
+    vocals, bass = export("WAV 24-bit")
+    assert (vocals.subtype, vocals.samplerate, bass.channels) == ("PCM_24", 96000, 1) and not prompts
+    np.testing.assert_allclose(sf.read(str(dest / "Song Pt.2 - bass.wav"))[0], 0.5 * tone, atol=1e-6)
+
+    before = {p.name: p.read_bytes() for p in dest.iterdir()}
+    export("WAV 32-bit float")                  # would replace the 24-bit files: declined
+    assert len(prompts) == 1 and "2" in prompts[0]
+    assert {p.name: p.read_bytes() for p in dest.iterdir()} == before
+
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(tmp_path))
+    warnings, originals = [], {p: p.read_bytes() for p in stems.values()}
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: warnings.append(a[2]))
+    actions["WAV 16-bit…"].trigger()            # never over the stems themselves
+    assert warnings and not window._exporting
+    actions["FLAC 24-bit…"].trigger()           # but next to them is fine
+    wait_for(lambda: not window._exporting)
+    assert (tmp_path / "Song Pt.2 - bass.flac").exists() and len(prompts) == 1
+    assert {p: p.read_bytes() for p in stems.values()} == originals
+
+
+def test_converting_leaves_nothing_half_done_and_copies_what_already_fits(tmp_path):
+    x = np.random.default_rng(0).uniform(-1, 1, (100000, 2))
+    files = [tmp_path / "a.wav", tmp_path / "b.wav"]
+    sf.write(str(files[0]), x, 44100, subtype="PCM_16")
+    sf.write(str(files[1]), x, 44100, subtype="FLOAT")
+    dest = tmp_path / "out"
+    assert eng.convert_files(files, dest, "WAV 16-bit") == []
+    assert (dest / "a.wav").read_bytes() == files[0].read_bytes()
+    assert sf.info(str(dest / "b.wav")).subtype == "PCM_16"
+
+    before = {p.name: p.read_bytes() for p in dest.iterdir()}
+    names = []
+    with pytest.raises(eng.Cancelled):          # closing the window during the second file
+        eng.convert_files(files, dest, "WAV 24-bit", lambda: len(names) == 2, names.append)
+    files[1].write_bytes(b"damaged")
+    with pytest.raises(sf.LibsndfileError):     # the reason, not that the other file stopped
+        eng.convert_files(files, dest, "WAV 24-bit")
+    assert {p.name: p.read_bytes() for p in dest.iterdir()} == before
+
+
 def test_the_model_is_dropped_some_time_after_a_batch(monkeypatch, window, song, tmp_path):
     active, freed = [], []
 

@@ -15,7 +15,6 @@ from typing import Callable
 
 import numpy as np
 import soundfile as sf
-import soxr
 from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QMediaDevices
 
@@ -80,29 +79,21 @@ def export_mix(paths: dict[str, Path], gains: dict[str, float], master: float, d
     """Write the mix with these levels to one file, at the sample rate of the stems if the format
     has it. True when the format clipped it. `dest` only changes once the whole mix is written: not
     after an error, and not when `stopped` ends it early with Cancelled."""
-    ext, subtype = eng.SAVE_FORMATS[fmt]
-    options = {"bitrate_mode": "CONSTANT", "compression_level": 0} if fmt == eng.MP3 else {}
-    clipped = False
     # Only what can be heard has to be read.
     mixer = StemMixer({name: path for name, path in paths.items() if gains.get(name, 1.0)})
+
+    def blocks():
+        while mixer.pos < mixer.frames:
+            if stopped():
+                raise eng.Cancelled()
+            yield mixer.read(1 << 16, gains)[0] * np.float32(master)
+
     try:
-        fd, name = tempfile.mkstemp(prefix=".mix-", suffix="." + ext, dir=dest.parent)
+        fd, name = tempfile.mkstemp(prefix=".mix-", suffix=dest.suffix, dir=dest.parent)
         os.close(fd)
         part = Path(name)
         try:
-            rate = eng.save_rate(mixer.rate, fmt)
-            resampler = soxr.ResampleStream(mixer.rate, rate, 2, quality="VHQ") if rate != mixer.rate else None
-            with sf.SoundFile(name, "w", rate, 2, subtype, format=ext.upper(), **options) as out:
-                while mixer.pos < mixer.frames:
-                    if stopped():
-                        raise eng.Cancelled()
-                    x = mixer.read(1 << 16, gains)[0] * np.float32(master)
-                    if resampler:
-                        x = resampler.resample_chunk(x, last=mixer.pos >= mixer.frames)
-                    if eng.will_clip(x, fmt):
-                        clipped = True
-                        x = np.clip(x, -1.0, 1.0)
-                    out.write(x)
+            clipped = eng.write_blocks(part, blocks(), mixer.rate, 2, fmt)
             if os.name != "nt":         # mkstemp makes files that only their owner can read
                 umask = os.umask(0)
                 os.umask(umask)
