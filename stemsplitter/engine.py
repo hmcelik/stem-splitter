@@ -503,6 +503,19 @@ def replacing_files(folder: Path):
     shutil.rmtree(tmp, ignore_errors=True)
 
 
+def copy_files(files: list[Path], folder: Path, stopped: Callable[[], bool] = lambda: False):
+    """Copy files to a folder: all of them, or none after an error or when `stopped` ends it early
+    with Cancelled."""
+    with replacing_files(folder) as tmp:
+        for path in files:
+            with open(path, "rb") as src, open(tmp / path.name, "wb") as dst:
+                while chunk := src.read(1 << 22):
+                    if stopped():
+                        raise Cancelled()
+                    dst.write(chunk)
+            shutil.copystat(path, tmp / path.name)
+
+
 def db(x: float) -> float:
     return 20 * np.log10(max(x, 1e-12))
 

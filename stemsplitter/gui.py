@@ -14,6 +14,7 @@ import time
 import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 
 import soundfile as sf
 from PySide6.QtCore import QByteArray, QObject, QSettings, Qt, QThread, QTimer, QUrl, Signal
@@ -261,7 +262,7 @@ class MainWindow(QMainWindow):
         self._at = 0.0                              # playhead, seconds
         self._copy_dir: dict[Path, tempfile.TemporaryDirectory] = {}   # song -> folder of its decoded copy
         self._copy_file: dict[Path, Path | None] = {}                  # song -> decoded copy (None: failed)
-        self._exporting: SongEntry | None = None    # a file is being saved from its stems
+        self._exporting: SongEntry | None = None    # files are being saved from its stems
         self._export_thread: threading.Thread | None = None
         self._export_stop = threading.Event()
         self.timeline = Timeline(self)
@@ -326,7 +327,7 @@ class MainWindow(QMainWindow):
         self.export_btn.setToolTip("Copy all stems, or save what you hear as one file with the current "
                                    "mute, solo and levels")
         menu = QMenu(self)
-        menu.addAction("All stems…", self.export_all)
+        self.export_all_act = menu.addAction("All stems…", self.export_all)
         self.export_mix_act = menu.addAction("Mix as one file…", self.export_mix)
         self.export_btn.setMenu(menu)
         self.open_folder_btn = button("Open folder", self.open_song_folder)
@@ -980,7 +981,8 @@ class MainWindow(QMainWindow):
         s = self.shown
         busy = self.queue.currentRow() in self.running_indices
         mixing = bool(s and s.result) and not busy
-        self.export_mix_act.setEnabled(not self._exporting)
+        for action in (self.export_all_act, self.export_mix_act):
+            action.setEnabled(not self._exporting)
         self.export_mix_act.setText("Saving a file…" if self._exporting else "Mix as one file…")
         self.export_btn.setEnabled(mixing); self.open_folder_btn.setEnabled(mixing)
         self.remove_btn.setEnabled(self._removable(self.queue.currentRow()))
@@ -1223,7 +1225,7 @@ class MainWindow(QMainWindow):
         except Exception as e:
             QMessageBox.critical(self, "The stem wasn't saved", str(e))
 
-    _exported = Signal(object, str, bool, object)   # file, what it is, clipped, Exception or None
+    _exported = Signal(str, object)     # what to say, Exception or None
 
     def export_mix(self):
         """Save what the player plays as one file."""
@@ -1253,34 +1255,42 @@ class MainWindow(QMainWindow):
     def _export(self, paths: dict[str, Path], gains: dict[str, float], master: float, dest: Path, fmt: str,
                 what: str):
         """Write one file in the background."""
+        def save() -> str:
+            clipped = export_mix(paths, gains, master, dest, fmt, self._export_stop.is_set)
+            return f"Saved {dest.name}" + (f". {eng.clipping_warning([what])}" if clipped else "")
+        self._in_background(save, f"Saving {dest.name}…")
+
+    def _in_background(self, save: Callable[[], str], message: str):
+        """Run `save`, which writes files and returns what to say, while the window stays responsive."""
         if self._exporting:
             self.notify("Another file is still being saved. Try again in a moment")
             return
 
-        def work():     # takes a few seconds; the window stays responsive meanwhile
-            clipped, error = False, None
+        def work():
+            done, error = "", None
             try:
-                clipped = export_mix(paths, gains, master, dest, fmt, self._export_stop.is_set)
+                done = save()
             except eng.Cancelled:
                 return                          # the window is closing
             except Exception as e:
-                logging.exception("Could not export the %s to %s", what, dest)
+                logging.exception("Failed: %s", message)
                 error = e
-            self._exported.emit(dest, what, clipped, error)
+            self._exported.emit(done, error)
 
         self._exporting = self.shown
         self._refresh_buttons()
-        self.notify(f"Saving {dest.name}…")
+        self.notify(message)
         self._export_thread = threading.Thread(target=work, daemon=True)
         self._export_thread.start()
 
-    def _on_exported(self, dest: Path, what: str, clipped: bool, error: Exception | None):
+    def _on_exported(self, done: str, error: Exception | None):
         self._exporting = None
         self._refresh_buttons()
         if error:
-            QMessageBox.critical(self, "The file wasn't saved", str(error))
+            self.notify("")
+            QMessageBox.critical(self, "Nothing was saved", str(error))
         else:
-            self.notify(f"Saved {dest.name}" + (f". {eng.clipping_warning([what])}" if clipped else ""))
+            self.notify(done)
 
     def open_song_folder(self):
         if self.shown and self.shown.result:
@@ -1288,26 +1298,28 @@ class MainWindow(QMainWindow):
 
     def export_all(self):
         s = self.shown
-        if not s or not s.result:
+        if not s or not s.result or self._exporting:
             return
         d = QFileDialog.getExistingDirectory(self, "Copy all stems to", str(self.out_dir))
         if not d:
             return
-        copies = [(p, Path(d) / p.name) for p in s.result.stems.values()]
-        conflicts = sum(dest.exists() for _, dest in copies)
+        folder, stems = Path(d), list(s.result.stems.values())
+        there = [(p, folder / p.name) for p in stems if (folder / p.name).exists()]
+        if any(p.exists() and p.samefile(dest) for p, dest in there):
+            QMessageBox.warning(self, "Choose another folder", "The stems are already in this folder.")
+            return
+        conflicts = len(there)
         if conflicts:
             noun = "file" if conflicts == 1 else "files"
             if QMessageBox.question(
                     self, "Copy all stems", f"Replace {conflicts} existing {noun} in this folder?",
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                 return
-        try:
-            for source, dest in copies:
-                shutil.copy2(source, dest)
-        except (OSError, shutil.SameFileError) as e:
-            QMessageBox.critical(self, "The stems weren't exported", str(e))
-            return
-        self.notify(f"Copied {len(s.result.stems)} stems to {d}")
+
+        def save() -> str:
+            eng.copy_files(stems, folder, self._export_stop.is_set)
+            return f"Copied {len(stems)} stems to {d}"
+        self._in_background(save, f"Copying {len(stems)} stems…")
 
     # -- window -----------------------------------------------------------------------
     def keyPressEvent(self, e):

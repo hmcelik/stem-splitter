@@ -1429,8 +1429,13 @@ def test_finished_split_tells_when_stems_were_clipped(window, song):
     assert "32-bit float" in window.notice.text()
 
 
+def show_stems(window, folder, stems):
+    from stemsplitter.gui import SongEntry
+    window.shown = SongEntry(folder / "song.wav")
+    window.shown.result = eng.Result(sample_rate=48000, stems=stems)
+
+
 def test_export_all_checks_every_conflict_before_copying(window, tmp_path, monkeypatch):
-    from types import SimpleNamespace
     from PySide6.QtWidgets import QFileDialog, QMessageBox
 
     dest = tmp_path / "export"
@@ -1440,7 +1445,7 @@ def test_export_all_checks_every_conflict_before_copying(window, tmp_path, monke
         path.write_bytes(b"new")
     for name in ("two.wav", "three.wav"):
         (dest / name).write_bytes(b"old")
-    window.shown = SimpleNamespace(result=SimpleNamespace(stems=stems))
+    show_stems(window, tmp_path, stems)
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(dest))
     prompts = []
     answer = QMessageBox.No
@@ -1451,8 +1456,53 @@ def test_export_all_checks_every_conflict_before_copying(window, tmp_path, monke
     assert all(path.read_bytes() == b"old" for path in dest.iterdir())
     answer = QMessageBox.Yes
     window.export_all()
-    assert len(prompts) == 2
+    wait_for(lambda: not window._exporting)
+    assert len(prompts) == 2 and "Copied 3 stems" in window.notice.text()
+    assert sorted(p.name for p in dest.iterdir()) == sorted(stems)
     assert all((dest / name).read_bytes() == b"new" for name in stems)
+
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: warnings.append(a[2]))
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(tmp_path))
+    window.export_all()                     # to where they already are
+    assert warnings and len(prompts) == 2 and not window._exporting
+
+
+def test_copying_all_stems_leaves_the_window_usable_and_nothing_half_copied(window, tmp_path, monkeypatch):
+    import threading
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    dest = tmp_path / "export"
+    dest.mkdir()
+    (dest / "one.wav").write_bytes(b"old")
+    stems = {name: tmp_path / name for name in ("one.wav", "two.wav")}
+    for path in stems.values():
+        path.write_bytes(b"new")
+    show_stems(window, tmp_path, stems)
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(dest))
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Yes)
+    errors = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda *a: errors.append(a[2]))
+    go_on, copystat = threading.Event(), shutil.copystat
+
+    def slow_disk_that_fills_up(src, dst):
+        assert go_on.wait(10)
+        if Path(src).name == "two.wav":
+            raise OSError("No space left on device")
+        copystat(src, dst)
+    monkeypatch.setattr(shutil, "copystat", slow_disk_that_fills_up)
+    try:
+        window.export_all()                 # comes back while the disk is still busy
+        assert "Copying 2 stems" in window.notice.text()
+        assert not window.export_all_act.isEnabled() and not window.export_mix_act.isEnabled()
+    finally:
+        go_on.set()
+    wait_for(lambda: not window._exporting)
+    assert errors == ["No space left on device"] and window.export_all_act.isEnabled()
+    assert [p.name for p in dest.iterdir()] == ["one.wav"] and (dest / "one.wav").read_bytes() == b"old"
+
+    with pytest.raises(eng.Cancelled):      # closing the window
+        eng.copy_files(list(stems.values()), dest, lambda: True)
+    assert [p.name for p in dest.iterdir()] == ["one.wav"]
 
 
 def test_export_mix_writes_what_the_player_plays(monkeypatch, window, song, tmp_path):
