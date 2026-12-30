@@ -18,9 +18,9 @@ from typing import Callable
 
 import soundfile as sf
 from PySide6.QtCore import (
-    QByteArray, QLibraryInfo, QLocale, QObject, QRect, QSettings, Qt, QThread, QTimer, QTranslator, QUrl, Signal,
+    QByteArray, QLibraryInfo, QLocale, QObject, QSettings, Qt, QThread, QTimer, QTranslator, QUrl, Signal,
 )
-from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFont, QFontMetrics, QIcon, QKeySequence, QPainter
+from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QPainter
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
     QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
 from . import engine as eng
 from . import i18n, theme
 from .i18n import N_, explain, tr
-from .music import Key, Music, analyze
+from .music import Music, analyze
 from .player import MASTER, Player, export_mix
 from .theme import SOFT, TEXT, font
 from .timeleft import TimeLeft
@@ -154,7 +154,7 @@ class SongEntry:
     state: str = "new"      # new, waiting, running, done, failed, cancelled
     status: str = ""
     length: str = ""        # once measured
-    music: Music = Music(None, None)
+    music: Music = Music(None)
     progress: float = 0.0
     started: float = 0.0
     time_left: TimeLeft = field(default_factory=TimeLeft)
@@ -167,10 +167,9 @@ class SongEntry:
         self.state, self.status = state, status
 
     def info(self) -> str:
-        """For the song list: length, tempo and key as far as they are known."""
-        tempo, key = self.music.tempo, self.music.key
-        return "   ".join(filter(None, (self.length or self.path.suffix[1:].upper(),
-                                        tempo and f"{tempo:.0f} BPM", key and key.short())))
+        """For the song list: length and tempo as far as they are known."""
+        tempo = self.music.tempo
+        return "   ".join(filter(None, (self.length or self.path.suffix[1:].upper(), tempo and f"{tempo:.0f} BPM")))
 
 
 class TimeDisplay(QWidget):
@@ -201,24 +200,18 @@ class TimeDisplay(QWidget):
 
 
 class MusicDisplay(QWidget):
-    """Tempo above key, next to the time."""
+    """The tempo, next to the time."""
 
     def __init__(self):
         super().__init__()
-        fm = QFontMetrics(font(11, QFont.Medium))
-        names = (Key(n, minor).name() for minor in (False, True) for n in range(12))
-        self.setFixedSize(max(64, *(fm.horizontalAdvance(name) for name in names)) + 16, 32)
-        self.show_music(Music(None, None))
+        self.setFixedSize(80, 32)
+        self.show_music(Music(None))
 
     def show_music(self, music: Music):
         self.tempo = f"{music.tempo:.0f} BPM" if music.tempo else "– BPM"
-        self.key = music.key.name() if music.key else "–"
-        self.known = bool(music.tempo), bool(music.key)
-        tip = tr("Tempo and key, estimated from the sound. The tempo can also be half or twice as fast.")
-        if music.key:
-            tip += "\n" + tr("Camelot code for mixing: {code}", code=music.key.camelot())
-        self.setToolTip(tip)
-        self.setAccessibleName(f"{self.tempo}, {self.key}")
+        self.known = bool(music.tempo)
+        self.setToolTip(tr("Tempo, estimated from the sound. It can also be half or twice as fast."))
+        self.setAccessibleName(self.tempo)
         self.update()
 
     def paintEvent(self, _):
@@ -228,9 +221,8 @@ class MusicDisplay(QWidget):
         p.setBrush(QColor(theme.LANE))
         p.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 3, 3)
         p.setFont(font(11, QFont.Medium, tabular=True))
-        for y, text, known in ((2, isolated(self.tempo), self.known[0]), (15, self.key, self.known[1])):
-            p.setPen(QColor(TEXT if known else theme.FAINT))
-            p.drawText(QRect(0, y, self.width(), 14), Qt.AlignCenter, text)
+        p.setPen(QColor(TEXT if self.known else theme.FAINT))
+        p.drawText(self.rect(), Qt.AlignCenter, isolated(self.tempo))
 
 
 def label(text: str = "", soft: bool = False, px: int = 13, weight=QFont.Normal, wrap: bool = False) -> QLabel:
@@ -1076,7 +1068,7 @@ class MainWindow(QMainWindow):
         self._clear_tracks()
         self.timeline.reset()
         self.time.show_time(0.0, 0.0)
-        self.music.show_music(s.music if s else Music(None, None))
+        self.music.show_music(s.music if s else Music(None))
         self.empty.setVisible(s is None)
         self.song_title.setText(s.path.stem if s else "")
         self.file_label.setText("")
@@ -1164,7 +1156,7 @@ class MainWindow(QMainWindow):
 
     def _on_music(self, path: Path, music: Music | Exception):
         if isinstance(music, Exception):        # the overview says what is wrong with the file
-            logging.info("No tempo and key for %s: %s", path.name, music)
+            logging.info("No tempo for %s: %s", path.name, music)
             return
         for i, s in enumerate(self.songs):
             if s.path == path:

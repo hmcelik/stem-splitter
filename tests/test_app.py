@@ -2296,10 +2296,10 @@ def test_the_command_line_and_the_log_stay_english(language, tmp_path):
 
 
 # --------------------------------------------------------------------------------------
-# Tempo and key
+# Tempo
 # --------------------------------------------------------------------------------------
 
-def chords(names: dict[str, tuple], order: str, seconds: float, bpm: float, tuning: float = 440) -> np.ndarray:
+def chords(names: dict[str, tuple], order: str, seconds: float, bpm: float) -> np.ndarray:
     """A made-up song: a chord per bar of four beats, and a drum hit on every beat."""
     rate, beat = 22050, 60 / bpm
     t = np.arange(int(seconds * rate)) / rate
@@ -2308,7 +2308,7 @@ def chords(names: dict[str, tuple], order: str, seconds: float, bpm: float, tuni
     for i, chord in enumerate(order.split()):
         for note in names[chord]:
             for overtone in (1, 2, 3):
-                pitch = tuning * 2 ** ((note - 69) / 12) * overtone
+                pitch = 440 * 2 ** ((note - 69) / 12) * overtone
                 x += (bar == i) * np.sin(2 * np.pi * pitch * t) / overtone ** 2
     hit = np.random.default_rng(0).normal(size=len(t)) * np.exp(-(t % beat) * 40)
     return (0.05 * x + 0.3 * hit).astype(np.float32)
@@ -2318,26 +2318,25 @@ CHORDS = {"C": (48, 60, 64, 67), "F": (53, 60, 65, 69), "G": (55, 62, 67, 71), "
           "Dm": (50, 62, 65, 69), "E": (52, 59, 64, 68)}
 
 
-@pytest.mark.parametrize("order, bpm, tuning, key", [
-    ("C F G C", 120, 440, "C"), ("Am Dm E Am", 93, 440, "Am"), ("C F G C", 140, 452, "C"),
+@pytest.mark.parametrize("order, bpm", [
+    ("C F G C", 120), ("Am Dm E Am", 93), ("C F G C", 140),
 ])
-def test_tempo_and_key_of_a_made_up_song(tmp_path, order, bpm, tuning, key):
+def test_tempo_of_a_made_up_song(tmp_path, order, bpm):
     from stemsplitter import music
     song = tmp_path / "song.wav"
-    x = chords(CHORDS, order, 30, bpm, tuning)
+    x = chords(CHORDS, order, 30, bpm)
     sf.write(str(song), np.stack([x, x], axis=1), 22050)
     found = music.analyze(song)
     assert found.tempo == pytest.approx(bpm, rel=0.005)
-    assert found.key.short() == key
 
 
-def test_no_tempo_or_key_where_there_is_none(tmp_path):
+def test_no_tempo_where_there_is_none(tmp_path):
     from stemsplitter import music
     noise = np.random.default_rng(0).normal(size=22050 * 20) * 0.1
     for name, x in (("noise", noise), ("silent", noise * 0), ("short", noise[:9000]), ("empty", noise[:0])):
         song = tmp_path / f"{name}.wav"
         sf.write(str(song), x, 22050)
-        assert music.analyze(song) == music.Music(None, None), name
+        assert music.analyze(song) == music.Music(None), name
 
 
 def test_of_a_long_file_the_middle_is_used(monkeypatch, tmp_path):
@@ -2349,28 +2348,16 @@ def test_of_a_long_file_the_middle_is_used(monkeypatch, tmp_path):
     assert len(x) == music.RATE * 10 and x.min() > 0.49
 
 
-def test_key_names_and_camelot_codes():
-    from stemsplitter.music import Key
-    names = {(9, True): ("Am", "A minor", "8A"), (0, False): ("C", "C major", "8B"),
-             (8, True): ("G♯m", "G♯ minor", "1A"), (8, False): ("A♭", "A♭ major", "4B"),
-             (6, True): ("F♯m", "F♯ minor", "11A"), (4, False): ("E", "E major", "12B")}
-    for (note, minor), expected in names.items():
-        k = Key(note, minor)
-        assert (k.short(), k.name(), k.camelot()) == expected
-    assert len({Key(n, m).camelot() for n in range(12) for m in (False, True)}) == 24
-
-
-def test_window_shows_tempo_and_key(window, tmp_path):
+def test_window_shows_the_tempo(window, tmp_path):
     song, noise = tmp_path / "song.wav", tmp_path / "noise.wav"
     sf.write(str(song), chords(CHORDS, "Am Dm E Am", 20, 120), 22050)
     sf.write(str(noise), np.random.default_rng(0).normal(size=22050 * 10) * 0.1, 22050)
     window.add_files([song, noise])
     wait_for(lambda: not window.analyses.pending and window.songs[0].length)
-    assert (window.music.tempo, window.music.key) == ("120 BPM", "A minor")
-    assert "8A" in window.music.toolTip()
-    assert window.songs[0].info() == "0:20   120 BPM   Am"
+    assert window.music.tempo == "120 BPM"
+    assert window.songs[0].info() == "0:20   120 BPM"
     window.queue.setCurrentRow(1)
-    assert (window.music.tempo, window.music.key) == ("– BPM", "–")
+    assert window.music.tempo == "– BPM"
 
 
 def test_the_selected_song_is_measured_before_the_others(window):

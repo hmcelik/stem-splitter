@@ -74,7 +74,7 @@ app.py                    entry point (GUI, or the command line with --cli)
 stemsplitter/engine.py    separation pipeline, lossless audio I/O, command line
 stemsplitter/gui.py       main window (PySide6)
 stemsplitter/widgets.py   drawn parts: song list, timeline, tracks, faders, meters
-stemsplitter/music.py     estimates tempo and key
+stemsplitter/music.py     estimates the tempo
 stemsplitter/player.py    plays the stems in sync
 stemsplitter/theme.py     colors, fonts, style sheet
 stemsplitter/i18n.py      languages of the window
