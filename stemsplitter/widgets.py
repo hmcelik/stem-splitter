@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -28,6 +29,38 @@ from .theme import (
 
 AUDIO_EXT = eng.AUDIO_EXT
 SHOW_IN_FOLDER = N_("Show in Finder") if eng.IS_MAC else N_("Show in folder")
+
+_MAC_DIGIT_KEYS = {0x12: 1, 0x13: 2, 0x14: 3, 0x15: 4, 0x17: 5, 0x16: 6, 0x1A: 7, 0x1C: 8, 0x19: 9}
+_SHIFT_KEYS = (
+    Qt.Key_Exclam, Qt.Key_At, Qt.Key_NumberSign, Qt.Key_Dollar, Qt.Key_Percent,
+    Qt.Key_AsciiCircum, Qt.Key_Ampersand, Qt.Key_Asterisk, Qt.Key_ParenLeft,
+)
+
+
+def track_key(e) -> tuple[int, bool] | None:
+    """Return (0-based track index, solo) for keys 1..9 and Shift+1..9 across layouts."""
+    mods = e.modifiers()
+    if mods & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
+        return None
+    shift = bool(mods & Qt.ShiftModifier)
+    key = e.key()
+    if Qt.Key_1 <= key <= Qt.Key_9:
+        return key - Qt.Key_1, shift
+    vk, scan = e.nativeVirtualKey(), e.nativeScanCode()
+    if sys.platform == "win32":
+        if 0x31 <= vk <= 0x39:
+            return vk - 0x31, shift
+        if not vk and 2 <= scan <= 10:
+            return scan - 2, shift
+    elif sys.platform == "darwin":
+        if vk in _MAC_DIGIT_KEYS:
+            return _MAC_DIGIT_KEYS[vk] - 1, shift
+    else:
+        if 10 <= scan <= 18:        # the same codes on X11 and Wayland
+            return scan - 10, shift
+    if shift and not vk and not scan and key in _SHIFT_KEYS:
+        return _SHIFT_KEYS.index(key), True
+    return None
 
 
 def title_case(name: str) -> str:
@@ -706,7 +739,7 @@ class Track(QWidget):
     save_requested = Signal(object)
 
     def __init__(self, timeline: Timeline, name: str, path: Path | None = None, full: bool = False,
-                 child: bool = False):
+                 child: bool = False, key: int | None = None):
         super().__init__()
         self.name, self.path, self.full = name, path, full
         self.head = TrackHeader(name, path, child)
@@ -725,8 +758,9 @@ class Track(QWidget):
         self.note = QLabel()
         self.note.setObjectName("soft")
         self.note.setFont(font(11, tabular=True))
-        self.mute = SmallButton("M", tr("Mute {stem}", stem=stem_name(name)), MUTE)
-        self.solo = SmallButton("S", tr("Solo {stem}", stem=stem_name(name)), SOLO)
+        self.mute = SmallButton("M", "", MUTE)
+        self.solo = SmallButton("S", "", SOLO)
+        self.set_key(key)
         self.fader = Fader(tr("Level of {stem}", stem=stem_name(name)))
         self.readout = QLabel()
         self.readout.setFont(font(11, tabular=True))
@@ -757,6 +791,17 @@ class Track(QWidget):
         self.solo.toggled.connect(self.changed)
         self.fader.valueChanged.connect(self._fader_moved)
         self._fader_moved()
+
+    def set_key(self, key: int | None):
+        n = key if key is not None and 1 <= key <= 9 else None
+        stem = stem_name(self.name)
+        for btn, text, mod in (
+            (self.mute, tr("Mute {stem}", stem=stem), ""),
+            (self.solo, tr("Solo {stem}", stem=stem), "Shift+"),
+        ):
+            tip = text + (f" ({mod}{n})" if n else "")
+            btn.setToolTip(tip)
+            btn.setAccessibleName(tip)
 
     def mix(self) -> tuple[bool, bool, int]:
         """Mute, solo and the fader's position, for set_mix()."""
@@ -904,7 +949,7 @@ class SongList(QListWidget):
             self.remove_requested.emit()
         elif e.modifiers() & Qt.AltModifier and e.key() in (Qt.Key_Up, Qt.Key_Down):
             self.move_current(1 if e.key() == Qt.Key_Down else -1)
-        elif e.key() in (Qt.Key_Space, Qt.Key_Left, Qt.Key_Right):
-            e.ignore()          # the window plays and seeks with these
+        elif e.key() in (Qt.Key_Space, Qt.Key_Left, Qt.Key_Right) or track_key(e) is not None:
+            e.ignore()          # the window plays, seeks and toggles tracks with these
         else:
             super().keyPressEvent(e)
