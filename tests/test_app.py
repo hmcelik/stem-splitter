@@ -445,6 +445,46 @@ def test_removing_a_song_during_a_run_keeps_the_right_one_active(window):
     assert window.song_title.text() == "b"
 
 
+def test_remove_waiting_song_during_a_batch(window):
+    from stemsplitter import gui
+
+    window.add_files([Path("a.wav"), Path("b.wav"), Path("c.wav")])
+    jobs = [eng.Job(s.path, Path("out") / s.path.stem) for s in window.songs]
+    window.songs[0].state = "running"
+    window.songs[1].state = "waiting"
+    window.songs[2].state = "waiting"
+    window.current = window.songs[0]
+    window.running_indices = [0, 1, 2]
+    ran = []
+
+    class DummyEngine:
+        def run(self, job, progress):
+            ran.append(job.input_path.name)
+            return eng.Result(stems={}, sample_rate=48000, residual_db=-100.0)
+
+    worker = gui.Worker(DummyEngine(), jobs)
+    window.worker = worker
+    try:
+        window.queue.setCurrentRow(0)
+        window.remove_selected()             # running song: still refused
+        assert [s.path.name for s in window.songs] == ["a.wav", "b.wav", "c.wav"]
+
+        window.queue.setCurrentRow(1)
+        window.remove_selected()             # waiting song: removed and skipped by worker
+        assert [s.path.name for s in window.songs] == ["a.wav", "c.wav"]
+        assert window.running_indices == [0, None, 1]
+        assert worker.jobs[1] is None
+
+        done = []
+        worker.job_done.connect(lambda j, res: done.append(j))
+        worker.run()
+        assert ran == ["a.wav", "c.wav"]
+        assert done == [0, 2]
+    finally:
+        window.worker = None
+        window.current = None
+
+
 @pytest.mark.parametrize("in_front, cancelled, alerts", [(False, False, 1), (True, False, 0), (False, True, 0)],
                          ids=["in another program", "window in front", "cancelled"])
 def test_alert_once_when_the_batch_is_finished(monkeypatch, window, song, tmp_path, in_front, cancelled, alerts):

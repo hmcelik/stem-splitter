@@ -70,7 +70,7 @@ class Worker(QObject):
     all_done = Signal()
     log = Signal(str)
 
-    def __init__(self, engine: eng.Engine, jobs: list[eng.Job]):
+    def __init__(self, engine: eng.Engine, jobs: list[eng.Job | None]):
         super().__init__()
         self.engine = engine
         self.jobs = jobs
@@ -89,6 +89,8 @@ class Worker(QObject):
             for i, job in enumerate(self.jobs):
                 if self._stop:
                     break
+                if job is None:
+                    continue
                 try:
                     res = self.engine.run(job, lambda f, m, i=i: self.progress.emit(i, f, m))
                     self.job_done.emit(i, res)
@@ -696,9 +698,17 @@ class MainWindow(QMainWindow):
         self.queue.setFocus()
         self._refresh_buttons()
 
+    def _can_remove(self, r: int) -> bool:
+        if r < 0 or r >= len(self.songs):
+            return False
+        s = self.songs[r]
+        if s.state == "running" or s is self.current:
+            return False
+        return r not in self.running_indices or s.state == "waiting"
+
     def remove_selected(self):
         r = self.queue.currentRow()
-        if r >= 0 and r not in self.running_indices:
+        if self._can_remove(r):
             self._remove([r])
 
     def _finished_rows(self) -> list[int]:
@@ -711,6 +721,10 @@ class MainWindow(QMainWindow):
         """Take songs off the list. Their files stay where they are."""
         if not rows:
             return
+        if self.worker:
+            for j, i in enumerate(self.running_indices):
+                if i in rows:
+                    self.worker.jobs[j] = None
         # takeItem() changes the selection, which must not look up songs in a half-updated list.
         self.queue.blockSignals(True)
         for r in reversed(rows):
@@ -729,7 +743,7 @@ class MainWindow(QMainWindow):
             return
         menu = QMenu(self)
         a = menu.addAction("Remove from the list", self.remove_selected)
-        a.setEnabled(self.queue.currentRow() not in self.running_indices)
+        a.setEnabled(self._can_remove(self.queue.currentRow()))
         menu.addAction("Remove finished songs", self.remove_finished).setEnabled(bool(self._finished_rows()))
         menu.exec(self.queue.mapToGlobal(pos))
 
