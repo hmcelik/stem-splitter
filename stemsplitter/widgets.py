@@ -8,9 +8,9 @@ from pathlib import Path
 
 import numpy as np
 import soundfile as sf
-from PySide6.QtCore import QMimeData, QObject, QPoint, QPointF, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, QUrl, Signal
+from PySide6.QtCore import QMimeData, QModelIndex, QObject, QPoint, QPointF, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, QUrl, Signal
 from PySide6.QtGui import (
-    QColor, QDesktopServices, QDrag, QFont, QFontMetrics, QImage, QPainter, QPen, QPolygonF,
+    QColor, QCursor, QDesktopServices, QDrag, QFont, QFontMetrics, QImage, QPainter, QPen, QPixmap, QPolygonF,
 )
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QCheckBox, QComboBox, QHBoxLayout, QLabel, QListWidget, QMenu,
@@ -863,6 +863,33 @@ class SongList(QListWidget):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setVerticalScrollMode(QListWidget.ScrollPerPixel)
         self.setAccessibleName(tr("Songs"))
+        self.setDragDropMode(QListWidget.InternalMove)
+
+    def startDrag(self, _):
+        """Qt's own version can't pack a SongEntry, and its solid picture hides where the song would go."""
+        r = self.visualItemRect(self.currentItem())
+        song = self.viewport().grab(r)
+        picture = QPixmap(song.size())
+        picture.setDevicePixelRatio(song.devicePixelRatio())
+        picture.fill(Qt.transparent)
+        p = QPainter(picture)
+        p.setOpacity(0.6)
+        p.drawPixmap(0, 0, song)
+        p.end()
+        mime = QMimeData()
+        mime.setData(self.mimeTypes()[0], b"")      # songs only move within the list, so the kind is enough
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        drag.setPixmap(picture)
+        drag.setHotSpot(self.viewport().mapFromGlobal(QCursor.pos()) - r.topLeft())
+        drag.exec(Qt.MoveAction)
+
+    def move_current(self, step: int):
+        r = self.currentRow()
+        if r >= 0 and 0 <= r + step < self.count():
+            # Qt wants the row that the song goes in front of, counted before the move.
+            self.model().moveRow(QModelIndex(), r, QModelIndex(), r + step + (step > 0))
+            self.scrollToItem(self.currentItem())
 
     def focusInEvent(self, e):
         self.tabbed = e.reason() in (Qt.TabFocusReason, Qt.BacktabFocusReason)
@@ -875,6 +902,8 @@ class SongList(QListWidget):
     def keyPressEvent(self, e):
         if e.key() in (Qt.Key_Delete, Qt.Key_Backspace):
             self.remove_requested.emit()
+        elif e.modifiers() & Qt.AltModifier and e.key() in (Qt.Key_Up, Qt.Key_Down):
+            self.move_current(1 if e.key() == Qt.Key_Down else -1)
         elif e.key() in (Qt.Key_Space, Qt.Key_Left, Qt.Key_Right):
             e.ignore()          # the window plays and seeks with these
         else:

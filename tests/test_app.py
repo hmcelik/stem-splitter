@@ -599,6 +599,130 @@ def test_remove_finished_keeps_the_other_songs_and_the_selection(window):
     assert window.shown is shown and window.queue.currentRow() == 1
 
 
+def names(window):
+    return [s.path.stem for s in window.songs]
+
+
+def move_song(window, row: int, before: int):
+    from PySide6.QtCore import QModelIndex
+    assert window.queue.model().moveRow(QModelIndex(), row, QModelIndex(), before)
+
+
+def test_moving_songs_keeps_the_list_and_the_selection_together(window):
+    window.add_files([Path(f"{n}.wav") for n in "abcd"])
+    window.queue.setCurrentRow(1)
+    shown = window.shown
+    for row, before, order in ((3, 0, "dabc"), (0, 3, "abdc"), (1, 4, "adcb"), (2, 1, "acdb")):
+        move_song(window, row, before)
+        assert "".join(names(window)) == order
+        assert [window.queue.item(i).toolTip() for i in range(4)] == [f"{n}.wav" for n in order]
+        assert window.shown is shown is window.songs[window.queue.currentRow()]
+
+
+def test_alt_and_arrow_keys_move_a_song(window):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    window.add_files([Path(f"{n}.wav") for n in "abc"])
+    for key, order in ((Qt.Key_Up, "abc"), (Qt.Key_Down, "bac"), (Qt.Key_Down, "bca"), (Qt.Key_Down, "bca"),
+                       (Qt.Key_Up, "bac")):
+        QTest.keyClick(window.queue, key, Qt.AltModifier)
+        assert "".join(names(window)) == order and window.shown.path.stem == "a"
+    QTest.keyClick(window.queue, Qt.Key_Down)       # without Alt it still selects
+    assert "".join(names(window)) == "bac" and window.shown.path.stem == "c"
+
+
+def test_waiting_songs_are_split_in_their_new_order(monkeypatch, window, song, tmp_path):
+    import threading
+    songs = [song.with_name(f"{n}.wav") for n in "abcdef"]
+    for p in songs:
+        p.write_bytes(song.read_bytes())
+    reached, go_on = threading.Event(), threading.Event()
+    fake = FakeSeparator()
+    monkeypatch.setattr(window.engine, "_get_separator", lambda *a: fake)
+    window._set_out_dir(tmp_path / "stems")
+    window.preset_cb.setCurrentIndex(window.preset_cb.findData("sw6"))
+    window.add_files(songs[:5])
+    split = []
+    run = window.engine.run
+    monkeypatch.setattr(window.engine, "run", lambda job, p: (split.append(job.input_path.stem), run(job, p))[1])
+
+    def wait_in_second_song():
+        if fake.chunks == 6:
+            reached.set()
+            go_on.wait(20)
+    fake.started = wait_in_second_song
+    window.start()
+    try:
+        wait_for(lambda: reached.is_set() and [s.state for s in window.songs[:2]] == ["done", "running"])
+        move_song(window, 4, 0)             # e to the top, before the finished one
+        move_song(window, 2, 5)             # b, which is being split, to the end
+        assert names(window) == ["e", "a", "c", "d", "b"]
+        window.queue.setCurrentRow(2)
+        window.remove_selected()            # c
+        window.add_files(songs[5:])
+        move_song(window, 4, 0)             # f, which isn't in the queue yet
+        window.queue.setCurrentRow(0)
+        window.start()
+        assert names(window) == ["f", "e", "a", "d", "b"]
+        assert window.cancel_btn.text() == "Cancel all 5"
+    finally:
+        go_on.set()
+        wait_for(lambda: window.worker is None)
+    assert split == ["a", "b", "f", "e", "d"]
+    assert [s.state for s in window.songs] == ["done"] * 5
+    assert [s.result.stems["vocals"].name for s in window.songs] == [f"{n} - vocals.wav" for n in names(window)]
+
+
+def test_a_song_whose_turn_has_come_keeps_it_when_moved(window):
+    from stemsplitter.gui import Worker
+    window.add_files([Path(f"{n}.wav") for n in "abc"])
+    window.running_indices = [0, 1, 2]
+    for s in window.songs:
+        s.job = window._make_job(s.path, Path("out"))
+        s.set("waiting", "Waiting")
+    worker = window.worker = Worker(window.engine, [s.job for s in window.songs])
+    seen = []
+
+    def run(job, progress):
+        if not seen:
+            move_song(window, 0, 3)     # a has begun, but the window hasn't heard of it yet
+            move_song(window, 1, 0)
+        seen.append(job.input_path.stem)
+    window.engine.run = run
+    try:
+        worker.run()
+        assert names(window) == ["c", "b", "a"] and seen == ["a", "c", "b"]
+        assert [window.songs[i].path.stem for i in window.running_indices] == seen
+    finally:
+        window.worker = None
+
+
+def test_dragging_a_song_offers_only_a_move_within_the_list(monkeypatch, window):
+    from PySide6.QtCore import Qt
+    from stemsplitter import widgets
+    window.add_files([Path("a.wav"), Path("b.wav")])
+    drags = []
+    monkeypatch.setattr(widgets.QDrag, "exec", lambda drag, actions: drags.append(
+        (actions, drag.mimeData().formats(), drag.pixmap().isNull())))
+    window.queue.startDrag(Qt.MoveAction)
+    assert drags == [(Qt.MoveAction, window.queue.mimeTypes(), False)]      # no file for other programs
+    assert not window.queue.item(0).flags() & Qt.ItemIsDropEnabled          # between songs, never onto one
+    assert names(window) == ["a", "b"]
+
+
+def test_files_can_still_be_dropped_on_the_song_list(window, song):
+    from PySide6.QtCore import QMimeData, QPoint, Qt, QUrl
+    from PySide6.QtGui import QDragEnterEvent
+    from PySide6.QtWidgets import QApplication
+    window.add_files([Path("a.wav")])
+    window.show()
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(song))])
+    event = QDragEnterEvent(QPoint(20, 20), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+    QApplication.sendEvent(window.queue.viewport(), event)
+    assert event.isAccepted() and window.notice.text() == "Let go to add the songs"
+
+
 def test_drop_reports_empty_and_partial_results(window, tmp_path):
     from unittest.mock import Mock
     from PySide6.QtCore import QMimeData, QUrl

@@ -106,6 +106,15 @@ class Worker(QObject):
             self.jobs[i] = None
             return True
 
+    def sort(self, rows: list[int | None]) -> list[int | None]:
+        """Put the jobs that haven't started in the order of their rows in the song list, and return
+        the rows in the new order of the jobs. Called from the window's thread."""
+        with self._lock:
+            first = self._begun + 1
+            order = sorted(range(first, len(self.jobs)), key=lambda j: (rows[j] is None, rows[j] or 0))
+            self.jobs[first:] = [self.jobs[j] for j in order]
+            return rows[:first] + [rows[j] for j in order]
+
     def run(self):
         handler = QtLogHandler(self.log)
         handler.setLevel(logging.INFO)
@@ -350,6 +359,7 @@ class MainWindow(QMainWindow):
         self.queue = SongList()
         self.queue.currentRowChanged.connect(self.show_song)
         self.queue.remove_requested.connect(self.remove_selected)
+        self.queue.model().rowsMoved.connect(self._on_moved)
         self.queue.setContextMenuPolicy(Qt.CustomContextMenu)
         self.queue.customContextMenuRequested.connect(self._song_menu)
         head, lay = bar(25)
@@ -754,6 +764,7 @@ class MainWindow(QMainWindow):
             item.setData(SONG, self.songs[-1])
             item.setData(Qt.AccessibleTextRole, p.stem)
             item.setToolTip(str(p))
+            item.setFlags(item.flags() & ~Qt.ItemIsDropEnabled)     # songs go between others, not onto them
             self.queue.addItem(item)
             self.overviews.request(p)
         if self.queue.currentRow() < 0 and self.songs:
@@ -793,6 +804,19 @@ class MainWindow(QMainWindow):
         if self.shown not in self.songs:
             self.show_song(self.queue.currentRow())
         self._refresh_buttons()
+
+    def _on_moved(self, _parent, old: int, _last, _new_parent, before: int):
+        """A song was dragged to another place in the list. Waiting songs are split in the new order."""
+        new = before - (before > old)
+        rows = list(range(len(self.songs)))
+        for order in (self.songs, rows):
+            order.insert(new, order.pop(old))
+        self.running_indices = [None if i is None else rows.index(i) for i in self.running_indices]
+        self._sort_waiting()
+
+    def _sort_waiting(self):
+        if self.worker:
+            self.running_indices = self.worker.sort(self.running_indices)
 
     def _song_menu(self, pos):
         if not self.queue.itemAt(pos):
@@ -841,6 +865,7 @@ class MainWindow(QMainWindow):
         if self.worker:         # goes on after the songs that are being split now
             self.running_indices += todo
             self.worker.jobs += [self.songs[i].job for i in todo]
+            self._sort_waiting()
         else:
             self._launch(todo)
         self.show_song(sel)
