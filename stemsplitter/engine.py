@@ -1031,7 +1031,12 @@ def main(argv=None):
     ap.add_argument("--dereverb", action="store_true", help="dry + reverb vocal stems")
     ap.add_argument("--split-drums", action="store_true", help="kick, snare, toms, hi-hat, ride, crash")
     ap.add_argument("--no-full", action="store_true", help="don't also write the stems that were split")
-    ap.add_argument("--fp16", action="store_true", help="half precision on NVIDIA and Apple GPUs (faster, less memory)")
+    precision = ap.add_mutually_exclusive_group()
+    precision.add_argument("--fp16", dest="precision", action="store_const", const="fp16",
+                           help="half precision on NVIDIA and Apple GPUs (faster, less memory); the default "
+                                "for NVIDIA cards up to 8 GB and Macs up to 16 GB")
+    precision.add_argument("--fp32", dest="precision", action="store_const", const="fp32",
+                           help="full precision; the default everywhere else")
     a = ap.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -1067,7 +1072,7 @@ def main(argv=None):
             parent = a.output or inp.parent / "stems"
             job = Job(inp, parent, a.preset, a.vocal_model, a.quality, a.format, a.residual,
                       split_vocals=a.split_vocals, dereverb=a.dereverb, split_drums=a.split_drums,
-                      keep_full=not a.no_full, precision="fp16" if a.fp16 else "fp32")
+                      keep_full=not a.no_full, precision=a.precision or eng.default_precision())
 
             # Songs in one run may share a name. A later run of the same command overwrites,
             # one that gives other stems gets another folder.

@@ -46,7 +46,7 @@ def main():
         if args.app:
             subprocess.run([args.app, "--cli", str(src), "-p", preset, "-q", "Standard",
                             "--residual", "file", "-o", str(td / "out")]
-                           + ["--fp16"] * args.fp16, check=True)
+                           + ["--fp16" if args.fp16 else "--fp32"], check=True)
             folder = td / "out" / src.stem
             stems = {p.stem.rsplit(" - ", 1)[1]: p for p in folder.iterdir()}
         else:

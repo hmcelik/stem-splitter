@@ -157,6 +157,8 @@ python -m stemsplitter.engine "C:\Music\album\*.flac" -p sw6 --split-vocals --sp
 
 Passing a folder includes its subfolders, with songs in each folder picked by name before descending. Subfolders named `stems` and the specified `--output` folder are excluded from the search.
 
+The precision is picked for your GPU, as in the window (see [Output quality](#output-quality)). `--fp16` or `--fp32` sets it yourself.
+
 On a Mac, the installed app has the same command line:
 
 ```sh

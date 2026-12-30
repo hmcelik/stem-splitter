@@ -788,6 +788,21 @@ def test_cli_skips_folders_without_audio(monkeypatch, tmp_path, capsys):
     assert "artwork" in err and "no audio files" in err
 
 
+@pytest.mark.parametrize("gb, args, expected", [
+    (8.0, [], "fp16"), (24.0, [], "fp32"), (8.0, ["--fp32"], "fp32"), (24.0, ["--fp16"], "fp16")])
+def test_cli_picks_the_precision_like_the_window(monkeypatch, song, tmp_path, gb, args, expected):
+    used = []
+
+    def record(self, job, progress):
+        used.append(job.precision)
+        return eng.Result(sample_rate=48000)
+
+    monkeypatch.setattr(eng.Engine, "gpu", staticmethod(lambda: ("cuda", gb)))
+    monkeypatch.setattr(eng.Engine, "run", record)
+    assert eng.main([str(song), "-o", str(tmp_path / "out"), *args]) == 0
+    assert used == [expected]
+
+
 def test_cli_empty_album(tmp_path, capsys):
     (tmp_path / "cover.png").touch()
     with pytest.raises(SystemExit) as exit_info:
@@ -884,7 +899,7 @@ def test_the_next_song_is_split_after_a_model_fails(monkeypatch, song, tmp_path,
     errors = []
     monkeypatch.setattr(eng.log, "exception", lambda *a: errors.append(str(sys.exc_info()[1])))
     out = tmp_path / "out"
-    assert eng.main([str(song), str(second), "-o", str(out), "-p", "sw6", *(["--fp16"] if fp16 else [])]) == 1
+    assert eng.main([str(song), str(second), "-o", str(out), "-p", "sw6", "--fp16" if fp16 else "--fp32"]) == 1
     assert len(errors) == 1 and message in errors[0]
     assert text in caplog.text              # the log still has the original error
     assert [p.name for p in out.iterdir()] == ["second"]
