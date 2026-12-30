@@ -1999,6 +1999,27 @@ def test_shift_number_works_across_keyboard_layouts(monkeypatch, window, song, t
         assert not window.tracks[2].mute.isChecked()
 
 
+def test_player_keys_also_work_from_the_song_list(monkeypatch, window, song):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    window.add_files([song])
+    wait_for(lambda: window.timeline.length)
+    sought = []
+    monkeypatch.setattr(window.player, "seek", sought.append)
+    for target in (window, window.queue):       # the list has the focus after a click on a song
+        for key in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Home):
+            sought.clear()
+            QTest.keyClick(target, key)
+            assert sought == [0.0], (type(target).__name__, key)
+        for key in (Qt.Key_L, Qt.Key_C):
+            before = window.loop_btn.isChecked()
+            QTest.keyClick(target, key)
+            assert window.loop_btn.isChecked() != before, (type(target).__name__, key)
+            QTest.keyClick(target, key, Qt.ControlModifier)     # copying is not looping
+            assert window.loop_btn.isChecked() != before
+
+
 # -- languages ------------------------------------------------------------------------
 
 @pytest.fixture

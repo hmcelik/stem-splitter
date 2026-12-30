@@ -35,7 +35,7 @@ from .theme import SOFT, TEXT, font
 from .timeleft import TimeLeft
 from .update import UpdateCheck
 from .widgets import (
-    AUDIO_EXT, SONG, Check, ComboBox, Fader, Meter, Overview, OverviewLoader, Ruler, SmallButton,
+    AUDIO_EXT, LOOP_KEYS, SONG, START_KEYS, Check, ComboBox, Fader, Meter, Overview, OverviewLoader, Ruler, SmallButton,
     SongList, Timeline, Title, Track, TrackHeader, audio_paths, clock, long_clock,
     set_margins, show_db, track_key,
 )
@@ -1395,9 +1395,9 @@ class MainWindow(QMainWindow):
             self.player.toggle()
         elif key in (Qt.Key_Left, Qt.Key_Right):
             self.player.seek(min(max(tl.pos + (5 if key == Qt.Key_Right else -5), 0.0), tl.length))
-        elif key == Qt.Key_Home:
+        elif key in START_KEYS:
             self.player.seek(0.0)
-        elif key == Qt.Key_L:
+        elif key in LOOP_KEYS and not e.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
             self._toggle_loop()
         elif (hit := track_key(e)) is not None:
             if not e.isAutoRepeat():
