@@ -330,6 +330,23 @@ def test_unreadable_song_gets_a_short_message_and_the_log_has_the_details(tmp_pa
     assert "ffmpeg could not decode bad.mp3: " in caplog.text
 
 
+def test_damaged_samples_become_silence(monkeypatch, song, tmp_path, caplog):
+    x, sr = sf.read(str(song), dtype="float32")
+    damaged = [(1000, 0), (1000, 1), (5000, 0), (70000, 1)]
+    for at, value in zip(damaged, (np.nan, np.inf, -np.inf, np.nan)):
+        x[at] = value
+    sf.write(str(song), x, sr, subtype="FLOAT")
+    for at in damaged:
+        x[at] = 0
+
+    res = make_engine(monkeypatch, FakeSeparator()).run(eng.Job(song, tmp_path / "out", residual="file"))
+
+    stems = {name: sf.read(str(p), dtype="float32")[0] for name, p in res.stems.items()}
+    assert all(np.isfinite(s).all() for s in stems.values())
+    np.testing.assert_allclose(sum(stems.values()), x, atol=1e-5)
+    assert "song.wav: 4 damaged samples" in caplog.text
+
+
 def test_command_line_continues_after_a_song_fails(monkeypatch, song, tmp_path, capsys):
     monkeypatch.setattr(eng.Engine, "_get_separator", lambda *a: FakeSeparator())
     bad = tmp_path / "in" / "bad.wav"
@@ -638,7 +655,51 @@ def test_cli_album(monkeypatch, tmp_path):
 
     monkeypatch.setattr(eng.Engine, "run", record)
     assert eng.main([str(album)]) == 0
-    assert seen == ["01.wav", "02.FLAC"]
+    assert seen == ["01.wav", "02.FLAC", "hidden.wav"]
+
+
+@pytest.mark.parametrize("custom_output", [False, True])
+def test_cli_recursive_album_skips_output_and_cycles(monkeypatch, tmp_path, custom_output):
+    from types import SimpleNamespace
+
+    artist = tmp_path / "Artist"
+    album = artist / "Album"
+    output = artist / "exports" if custom_output else album / "stems"
+    for folder in (album / "Disc 2", output, artist / ".trash", artist / "stems"):
+        folder.mkdir(parents=True, exist_ok=True)
+    expected = [album / "01.wav", album / "02.FLAC", album / "Disc 2" / "03.mp3"]
+    for path in (*expected, output / "old.wav", artist / "stems" / "old.wav",
+                 artist / ".trash" / "hidden.wav", album / "cover.png"):
+        path.touch()
+    link_folder(album / "back", artist)
+    link_folder(album / "repeat", album / "Disc 2")
+    seen = []
+
+    def record(self, job, progress):
+        seen.append(job.input_path)
+        return SimpleNamespace(residual_db=0, stems={}, clipped=[])
+
+    monkeypatch.setattr(eng.Engine, "run", record)
+    args = [str(artist)] + (["-o", str(output)] if custom_output else [])
+    assert eng.main(args) == 0
+    assert seen == expected
+
+
+def test_cli_wildcard_skips_generated_stems(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    (tmp_path / "stems").mkdir()
+    (tmp_path / "stems" / "old.wav").touch()
+    (tmp_path / "song.wav").touch()
+    seen = []
+
+    def record(self, job, progress):
+        seen.append(job.input_path.name)
+        return SimpleNamespace(residual_db=0, stems={}, clipped=[])
+
+    monkeypatch.setattr(eng.Engine, "run", record)
+    assert eng.main([str(tmp_path / "*")]) == 0
+    assert seen == ["song.wav"]
 
 
 def test_cli_skips_folders_without_audio(monkeypatch, tmp_path, capsys):
@@ -681,6 +742,54 @@ def test_command_line_keeps_songs_with_the_same_name_apart(monkeypatch, song, tm
         assert eng.main([str(song), str(other), "-p", "vox2", "-o", str(out)]) == 0
         assert sorted(d.name for d in out.iterdir()) == ["song", "song (2)"]
     assert sf.info(str(out / "song" / "song - vocals.wav")).frames == 48000 * SECONDS
+
+
+def test_an_output_folder_that_cannot_be_used_is_noticed_first(monkeypatch, song, tmp_path):
+    fake = FakeSeparator()
+    e = make_engine(monkeypatch, fake)
+    blocked = tmp_path / "file" / "song"
+    blocked.parent.write_text("not a folder")
+    with pytest.raises(RuntimeError) as error:
+        e.run(eng.Job(song, blocked))
+    assert str(blocked) in str(error.value) and fake.chunks == 0
+
+
+@pytest.mark.parametrize("channels, options, needed", [
+    (2, {}, 6 * 2 * 4), (1, {}, 6 * 4), (6, {"output_format": "WAV 16-bit"}, 6 * 2 * 2),
+    (2, {"preset": "vox2", "residual": "file", "output_format": "WAV 24-bit"}, 3 * 2 * 3),
+])
+def test_a_full_disk_is_noticed_first(monkeypatch, tmp_path, channels, options, needed):
+    from types import SimpleNamespace
+
+    fake = FakeSeparator()
+    e = make_engine(monkeypatch, fake)
+    song, out, frames = tmp_path / "song.wav", tmp_path / "new" / "song", 4800
+    sf.write(str(song), np.full((frames, channels), 0.1, np.float32), 48000, subtype="FLOAT")
+    space = SimpleNamespace(free=frames * needed - 1)
+    monkeypatch.setattr(eng.shutil, "disk_usage", lambda folder: space)
+    with pytest.raises(RuntimeError, match="Not enough free space"):
+        e.run(eng.Job(song, out, **options))
+    assert fake.chunks == 0 and not out.exists()
+
+    space.free += 1
+    stems = e.run(eng.Job(song, out, **options)).stems
+    assert frames * needed <= sum(p.stat().st_size for p in stems.values()) < frames * needed * 1.1
+
+
+def test_open_output_folder_says_why_it_cannot(monkeypatch, window, tmp_path):
+    from PySide6.QtWidgets import QMessageBox
+    from stemsplitter import gui
+
+    shown, opened = [], []
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: shown.append(args[-1]))
+    monkeypatch.setattr(gui.QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()))
+    (tmp_path / "file").write_text("not a folder")
+    window._set_out_dir(tmp_path / "file" / "stems")
+    window.open_out_dir()
+    assert not opened and str(window.out_dir) in shown[0]
+    window._set_out_dir(tmp_path / "stems")
+    window.open_out_dir()
+    assert len(opened) == len(shown) == 1 and window.out_dir.is_dir()
 
 
 def test_command_line_does_not_mix_stems_of_different_runs(monkeypatch, song, tmp_path):

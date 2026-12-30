@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -174,6 +175,41 @@ _AUDIO_EXTENSIONS = {
     ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".aiff", ".aif", ".wma",
     *(f".{e}" for e, _ in SAVE_FORMATS.values()),
 }
+
+
+def _is_hidden(path: Path) -> bool:
+    """A dot name, or the Hidden attribute on Windows."""
+    attributes = getattr(path.lstat(), "st_file_attributes", 0)
+    return path.name.startswith(".") or bool(attributes & stat.FILE_ATTRIBUTE_HIDDEN)
+
+
+def folder_audio(folder: Path, seen: set[Path], *, skip_stems: bool = False) -> list[Path]:
+    """The songs in a folder, then those in each of its subfolders, by name.
+    The CLI skips default output folders in addition to the paths in seen."""
+    real = folder.resolve()
+    if real in seen:        # reached a second time through a link or junction
+        return []
+    seen.add(real)
+    songs, subfolders = [], []
+    for p in sorted(folder.iterdir()):
+        try:
+            if p.is_dir():
+                # A link back to this folder or one above it would lead round in circles.
+                target = p.resolve()
+                if skip_stems and (p.name.lower() == "stems" or target.name.lower() == "stems"):
+                    continue
+                if not _is_hidden(p) and not real.is_relative_to(target):
+                    subfolders.append(p)
+            elif p.suffix.lower() in AUDIO_EXT and p.is_file():
+                songs.append(p)
+        except OSError:
+            continue
+    for sub in subfolders:
+        try:
+            songs += folder_audio(sub, seen, skip_stems=skip_stems)
+        except OSError:     # one unreadable subfolder doesn't lose the rest
+            continue
+    return songs
 
 
 @dataclass
@@ -350,6 +386,28 @@ def write_audio(path: Path, x: np.ndarray, sr: int, fmt: str) -> Path:
         data = np.clip(data, -1.0, 1.0)
     sf.write(str(path), data, sr, subtype=subtype, format=ext.upper())
     return path
+
+
+def check_output(job: Job, frames: int, channels: int):
+    """Raise an error when the stems can't be saved, before the time is spent on splitting."""
+    folder = job.output_dir
+    is_new = not folder.exists()
+    probe = folder / f".{uuid.uuid4().hex[:8]}"
+    try:
+        probe.mkdir(parents=True)
+        probe.rmdir()
+        free = shutil.disk_usage(folder).free
+        if is_new:
+            folder.rmdir()
+    except OSError as e:
+        raise RuntimeError(f"Can't save to the output folder {folder}: {e.strerror or e}") from e
+    ext, subtype = OUTPUT_FORMATS[job.output_format]
+    size = frames * channels * {"FLOAT": 4, "PCM_24": 3, "PCM_16": 2}[subtype] * len(expected_stems(job)[0])
+    if ext == "flac":
+        size //= 4      # depends on the music; rather too little than refusing what would fit
+    if size > free:
+        raise RuntimeError(f"Not enough free space for the stems: they need about {size / 1e6:,.0f} MB "
+                           f"and {free / 1e6:,.0f} MB is left in {folder}")
 
 
 def _move(src: Path, dst: Path):
@@ -546,8 +604,15 @@ class Engine:
         mix, sr = load_audio(job.input_path)
         if mix.size == 0:
             raise RuntimeError(f"{job.input_path.name} contains no audio")
+        # A single NaN or infinity would spread through the level and the models to every stem.
+        damaged = ~np.isfinite(mix)
+        if damaged.any():
+            log.warning("%s: %d damaged samples (not a number or infinite) - treating them as silence",
+                        job.input_path.name, np.count_nonzero(damaged))
+            mix[damaged] = 0
         n_orig = mix.shape[1]
         orig_channels = mix.shape[0]
+        check_output(job, n_orig, min(orig_channels, 2))
         if orig_channels == 1:
             mix = np.vstack([mix, mix])
         elif orig_channels > 2:
@@ -898,7 +963,11 @@ def main(argv=None):
                 inputs.append(path)
                 continue
             try:
-                songs = sorted(q for q in path.iterdir() if q.is_file() and q.suffix.lower() in AUDIO_EXT)
+                real = path.resolve()
+                excluded = {a.output.resolve()} if a.output is not None else set()
+                if hits and (path.name.lower() == "stems" or real.name.lower() == "stems" or real in excluded):
+                    continue
+                songs = folder_audio(path, excluded - {real}, skip_stems=True)
             except OSError as exc:
                 print(f"Skipping {path}: {exc.strerror or exc}", file=sys.stderr)
                 continue
