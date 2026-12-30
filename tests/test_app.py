@@ -1,6 +1,7 @@
 """Fast checks that need no model downloads:  python -m pytest tests/test_app.py"""
 import os
 import shutil
+import subprocess
 import sys
 import time
 import weakref
@@ -330,6 +331,15 @@ def test_unreadable_song_gets_a_short_message_and_the_log_has_the_details(tmp_pa
         eng.load_audio(tmp_path / "bad.mp3")
     assert str(err.value) == "bad.mp3 can't be read. It may be damaged or not an audio file."
     assert "ffmpeg could not decode bad.mp3: " in caplog.text
+
+
+def test_unreadable_song_with_letters_outside_the_windows_code_page(monkeypatch, tmp_path, caplog):
+    monkeypatch.setattr(subprocess, "_text_encoding", lambda: "cp1252", raising=False)     # as on Windows
+    song = tmp_path / "\u00c1vila \u00cd.mp3"
+    song.write_bytes(b"not a song")
+    with pytest.raises(RuntimeError, match="can't be read"):
+        eng.load_audio(song)
+    assert "ffmpeg could not decode" in caplog.text
 
 
 def test_damaged_samples_become_silence(monkeypatch, song, tmp_path, caplog):

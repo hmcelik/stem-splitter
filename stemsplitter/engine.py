@@ -357,7 +357,8 @@ def load_audio(path: Path) -> tuple[np.ndarray, int]:
         cmd = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
                "-i", str(path), "-vn", "-c:a", "pcm_f32le", str(tmp)]
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-        r = subprocess.run(cmd, capture_output=True, text=True, creationflags=flags)
+        # ffmpeg writes UTF-8. The Windows code page can't read some letters of file names in it.
+        r = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", creationflags=flags)
         if r.returncode != 0:
             log.warning("ffmpeg could not decode %s: %s", path.name, r.stderr.strip())
             raise RuntimeError(f"{path.name} can't be read. It may be damaged or not an audio file.")
