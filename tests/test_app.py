@@ -316,6 +316,20 @@ def test_empty_file_says_it_contains_no_audio(tmp_path):
     assert not (tmp_path / "out").exists()
 
 
+def test_missing_song_gets_a_short_message(tmp_path):
+    with pytest.raises(RuntimeError) as err:
+        eng.load_audio(tmp_path / "gone.wav")
+    assert str(err.value) == "gone.wav can't be found. Was it moved or renamed?"
+
+
+def test_unreadable_song_gets_a_short_message_and_the_log_has_the_details(tmp_path, caplog):
+    (tmp_path / "bad.mp3").write_text("not audio")
+    with pytest.raises(RuntimeError) as err:
+        eng.load_audio(tmp_path / "bad.mp3")
+    assert str(err.value) == "bad.mp3 can't be read. It may be damaged or not an audio file."
+    assert "ffmpeg could not decode bad.mp3: " in caplog.text
+
+
 def test_damaged_samples_become_silence(monkeypatch, song, tmp_path, caplog):
     x, sr = sf.read(str(song), dtype="float32")
     damaged = [(1000, 0), (1000, 1), (5000, 0), (70000, 1)]

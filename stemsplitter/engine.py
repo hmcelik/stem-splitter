@@ -303,6 +303,8 @@ def load_audio(path: Path) -> tuple[np.ndarray, int]:
         return np.ascontiguousarray(data.T), sr
     except Exception:
         pass
+    if not path.is_file():
+        raise RuntimeError(f"{path.name} can't be found. Was it moved or renamed?")
     # Fallback: decode anything (mp3/m4a/aac/ogg/...) with ffmpeg to float WAV.
     ffmpeg = ensure_ffmpeg()
     with tempfile.TemporaryDirectory() as td:
@@ -312,7 +314,8 @@ def load_audio(path: Path) -> tuple[np.ndarray, int]:
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         r = subprocess.run(cmd, capture_output=True, text=True, creationflags=flags)
         if r.returncode != 0:
-            raise RuntimeError(f"Could not decode {path.name}: {r.stderr.strip()}")
+            log.warning("ffmpeg could not decode %s: %s", path.name, r.stderr.strip())
+            raise RuntimeError(f"{path.name} can't be read. It may be damaged or not an audio file.")
         data, sr = sf.read(str(tmp), dtype="float32", always_2d=True)
     return np.ascontiguousarray(data.T), sr
 
