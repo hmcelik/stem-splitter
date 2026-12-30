@@ -1782,6 +1782,110 @@ def test_play_pressed_during_decode_keeps_playing_with_the_copy(monkeypatch, win
         window.close()
 
 
+def test_video_files_are_accepted_in_window_and_command_line(monkeypatch, window, tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from PySide6.QtCore import QMimeData, QUrl
+    from PySide6.QtWidgets import QFileDialog
+
+    folder = tmp_path / "clips"
+    folder.mkdir()
+    videos = [folder / f"clip{ext}" for ext in (".mkv", ".mov", ".mp4", ".webm")]
+    for path in videos:
+        path.touch()
+    (folder / "notes.txt").touch()
+    solo = tmp_path / "solo.mp4"
+    solo.touch()
+
+    def drop(*paths):
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(p)) for p in paths])
+        event = Mock()
+        event.mimeData.return_value = mime
+        window.dropEvent(event)
+
+    drop(solo)
+    drop(folder)
+    assert [s.path for s in window.songs] == [solo, *videos]
+
+    seen_filters = []
+
+    def fake_open(*args):
+        seen_filters.append(args[3])
+        return [], ""
+
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", fake_open)
+    window.pick_files()
+    assert all(f"*{ext}" in seen_filters[0] for ext in (".mp4", ".mov", ".mkv", ".webm"))
+
+    cli_seen = []
+
+    def record(self, job, progress):
+        cli_seen.append(job.input_path)
+        return SimpleNamespace(residual_db=0.0, stems={}, clipped=[])
+
+    monkeypatch.setattr(eng.Engine, "run", record)
+    assert eng.main([str(solo), str(folder)]) == 0
+    assert cli_seen == [solo, *videos]
+
+
+def test_video_audio_is_separated_and_plays_in_window(monkeypatch, window, tmp_path):
+    import subprocess
+    from unittest.mock import Mock
+    from PySide6.QtCore import QMimeData, QUrl
+
+    x = np.random.default_rng(4).uniform(-0.5, 0.5, (48000, 2)).astype(np.float32)
+    stem = tmp_path / "stem.wav"
+    sf.write(str(stem), x, 48000, subtype="FLOAT")
+    clip = tmp_path / "clip.mp4"
+    subprocess.run(
+        [eng.ensure_ffmpeg(), "-nostdin", "-loglevel", "error", "-y",
+         "-f", "lavfi", "-i", "color=c=black:s=64x64:d=1",
+         "-i", str(stem), "-c:v", "libx264", "-c:a", "aac", "-shortest", str(clip)],
+        check=True,
+    )
+
+    monkeypatch.setattr(eng.Engine, "_get_separator", lambda *a: FakeSeparator())
+    out = tmp_path / "out"
+    assert eng.main([str(clip), "-p", "vox2", "-o", str(out)]) == 0
+    assert sf.info(str(out / "clip" / "clip - vocals.wav")).frames == pytest.approx(48000, rel=0.02)
+
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(clip))])
+    event = Mock()
+    event.mimeData.return_value = mime
+    window.dropEvent(event)
+    assert [s.path for s in window.songs] == [clip]
+
+    def original_open():
+        m = window.player._feeder.mixer
+        return m is not None and "original" in m.files
+
+    wait_for(original_open)
+    wait_for(lambda: window.tracks[0].lane.overview is not None)
+    copy = Path(window.player._feeder.mixer.files["original"].name)
+    assert copy.suffix == ".wav" and copy != clip
+    assert window.player._feeder.mixer.frames == pytest.approx(48000, rel=0.02)
+    window.close()
+    assert not copy.exists()
+
+
+def test_video_without_sound_gives_a_clear_message(tmp_path):
+    import subprocess
+
+    silent = tmp_path / "silent.mp4"
+    subprocess.run(
+        [eng.ensure_ffmpeg(), "-nostdin", "-loglevel", "error", "-y",
+         "-f", "lavfi", "-i", "color=c=black:s=64x64:d=0.2",
+         "-c:v", "libx264", str(silent)],
+        check=True,
+    )
+    with pytest.raises(RuntimeError) as err:
+        eng.load_audio(silent)
+    assert str(err.value) == "silent.mp4 contains no audio"
+
+
+
 # -- languages ------------------------------------------------------------------------
 
 @pytest.fixture

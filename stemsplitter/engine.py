@@ -188,7 +188,10 @@ MP3 = "MP3 320 kbit/s"
 SAVE_FORMATS = {**OUTPUT_FORMATS, MP3: ("mp3", "MPEG_LAYER_III")}
 MP3_RATES = (32000, 44100, 48000)       # the ones that MP3 can use at 320 kbit/s
 
-AUDIO_EXT = {".wav", ".flac", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".aif", ".aiff", ".wma", ".alac"}
+AUDIO_EXT = {
+    ".wav", ".flac", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".aif", ".aiff", ".wma", ".alac",
+    ".mp4", ".mov", ".mkv", ".webm",
+}
 
 _AUDIO_EXTENSIONS = {
     ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".aiff", ".aif", ".wma",
@@ -376,6 +379,8 @@ def load_audio(path: Path) -> tuple[np.ndarray, int]:
         r = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", creationflags=flags)
         if r.returncode != 0:
             log.warning("ffmpeg could not decode %s: %s", path.name, r.stderr.strip())
+            if "does not contain any stream" in r.stderr:
+                raise UserError("{file} contains no audio", file=path.name)
             raise UserError("{file} can't be read. It may be damaged or not an audio file.", file=path.name)
         data, sr = sf.read(str(tmp), dtype="float32", always_2d=True)
     return np.ascontiguousarray(data.T), sr
