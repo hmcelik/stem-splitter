@@ -170,7 +170,8 @@ The [wiki](https://github.com/hmcelik/stem-splitter/wiki) has a full guide and m
 - **Mac: the split fails or gives odd results on the GPU:** start the app from Terminal with `STEMSPLITTER_DEVICE=cpu "/Applications/Stem Splitter.app/Contents/MacOS/Stem Splitter"` to use the CPU, and open an issue with your Mac model.
 - **`Device: CPU` despite an NVIDIA GPU:** update the GPU driver and run `setup.bat` again.
 - **`No module named …`:** run `setup.bat` again. It only installs what's missing.
-- **Very slow on an NVIDIA GPU / CUDA out of memory:** switch **Precision** to FP16, use *Fast* or *Standard* quality, and close other GPU-heavy apps (browsers and games use VRAM too).
+- **GPU out of memory:** switch **Precision** to FP16 and close other GPU-heavy apps (browsers and games use VRAM too).
+- **Very slow on an NVIDIA GPU:** the same helps here, and so does *Fast* or *Standard* quality.
 - **AMD / Intel GPU:** run `.venv\Scripts\pip install torch-directml`. The app picks DirectML up automatically.
 - **Model download fails:** check access to github.com and huggingface.co. Models are stored in `%LOCALAPPDATA%\StemSplitter\models` on Windows and `~/Library/Application Support/StemSplitter/models` on a Mac.
 

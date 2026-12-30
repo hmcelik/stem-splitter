@@ -20,10 +20,11 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import uuid
 import zlib
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable
@@ -917,6 +918,38 @@ class Engine:
 
     def _run_model(self, model_file: str, mix44: np.ndarray, job: Job,
                    overlap: int, shifts: int, complement: bool = True) -> dict[str, np.ndarray]:
+        try:
+            return self._load_and_run(model_file, mix44, job, overlap, shifts, complement)
+        except (Exception, SystemExit) as e:    # audio-separator exits when it can't load a model
+            problem = self._explain(e, model_file, job)
+            if not problem:
+                raise
+            log.error("%s failed\n%s", model_file, traceback.format_exc())
+        # Only here, after the except block, nothing holds on to what the model had in memory.
+        # Without this, the next song would run out of memory too.
+        self._sep = self._loaded_key = None
+        self._free_gpu()
+        raise RuntimeError(problem)
+
+    @classmethod
+    def _explain(cls, error: BaseException, model_file: str, job: Job) -> str:
+        """What to do about an error from a model, in plain words. Empty when there's no better text."""
+        e: BaseException | None = error
+        while e is not None:
+            if "out of memory" in str(e).lower():
+                if job.precision != "fp16" and any(cls._precision_flags(replace(job, precision="fp16"), model_file)):
+                    return ("The GPU ran out of memory. Set the precision to FP16, which takes about half, "
+                            "and close other apps that use the GPU, such as games and browsers.")
+                return ("The GPU ran out of memory. Close other apps that use it, such as games and browsers, "
+                        "and try again.")
+            e = e.__cause__ or e.__context__
+        if isinstance(error, SystemExit):
+            return (f"The model {model_file} couldn't be loaded. Its file may be damaged: delete it from "
+                    f"{models_dir()} and try again to download it once more.")
+        return ""
+
+    def _load_and_run(self, model_file: str, mix44: np.ndarray, job: Job,
+                      overlap: int, shifts: int, complement: bool) -> dict[str, np.ndarray]:
         global _on_chunk, _on_download
         self._check_cancel()
         sep = self._get_separator(job, overlap, shifts, model_file)

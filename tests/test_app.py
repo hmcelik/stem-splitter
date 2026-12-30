@@ -1,7 +1,9 @@
 """Fast checks that need no model downloads:  python -m pytest tests/test_app.py"""
 import os
+import shutil
 import sys
 import time
+import weakref
 from pathlib import Path
 
 import numpy as np
@@ -837,6 +839,55 @@ def test_a_full_disk_is_noticed_first(monkeypatch, tmp_path, channels, options, 
     space.free += 1
     stems = e.run(eng.Job(song, out, **options)).stems
     assert frames * needed <= sum(p.stat().st_size for p in stems.values()) < frames * needed * 1.1
+
+
+class FailsOnce(FakeSeparator):
+    """Fails for the first song, while loading the model or while splitting."""
+    def __init__(self, where, text):
+        super().__init__()
+        self.where, self.text = where, text
+        self.in_memory = None
+
+    def fail(self, where):
+        if self.where != where or self.in_memory:
+            return
+        tensor = np.zeros(10)
+        self.in_memory = weakref.ref(tensor)
+        raise RuntimeError(self.text)
+
+    def load_model(self, model_filename):
+        try:
+            self.fail("load")
+        except RuntimeError:
+            sys.exit(1)             # what audio-separator does
+        super().load_model(model_filename)
+
+    def separate(self, path):
+        self.fail("split")
+        assert not self.in_memory or self.in_memory() is None, "the memory wasn't freed"
+        super().separate(path)
+
+
+@pytest.mark.parametrize("where, text, gpu, fp16, message", [
+    ("split", "CUDA out of memory. Tried to allocate 2.00 GiB.", "cuda", False, "Set the precision to FP16"),
+    ("load", "CUDA out of memory. Tried to allocate 2.00 GiB.", "cuda", False, "Set the precision to FP16"),
+    ("split", "MPS backend out of memory (MPS allocated: 9 GB)", "mps", True, "The GPU ran out of memory. Close"),
+    ("load", "PytorchStreamReader failed reading zip archive", "cuda", False, "Its file may be damaged"),
+])
+def test_the_next_song_is_split_after_a_model_fails(monkeypatch, song, tmp_path, caplog, where, text, gpu, fp16,
+                                                    message):
+    fake = FailsOnce(where, text)
+    monkeypatch.setattr(eng.Engine, "_get_separator", lambda *a: fake)
+    monkeypatch.setattr(eng.Engine, "gpu", staticmethod(lambda: (gpu, 8.0)))
+    second = song.with_name("second.wav")
+    shutil.copy(song, second)
+    errors = []
+    monkeypatch.setattr(eng.log, "exception", lambda *a: errors.append(str(sys.exc_info()[1])))
+    out = tmp_path / "out"
+    assert eng.main([str(song), str(second), "-o", str(out), "-p", "sw6", *(["--fp16"] if fp16 else [])]) == 1
+    assert len(errors) == 1 and message in errors[0]
+    assert text in caplog.text              # the log still has the original error
+    assert [p.name for p in out.iterdir()] == ["second"]
 
 
 def test_a_song_with_a_very_long_name_can_be_saved(monkeypatch, tmp_path):
