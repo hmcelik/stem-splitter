@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -171,6 +172,41 @@ _AUDIO_EXTENSIONS = {
     ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".aiff", ".aif", ".wma",
     *(f".{e}" for e, _ in SAVE_FORMATS.values()),
 }
+
+
+def _is_hidden(path: Path) -> bool:
+    """A dot name, or the Hidden attribute on Windows."""
+    attributes = getattr(path.lstat(), "st_file_attributes", 0)
+    return path.name.startswith(".") or bool(attributes & stat.FILE_ATTRIBUTE_HIDDEN)
+
+
+def folder_audio(folder: Path, seen: set[Path], *, skip_stems: bool = False) -> list[Path]:
+    """The songs in a folder, then those in each of its subfolders, by name.
+    The CLI skips default output folders in addition to the paths in seen."""
+    real = folder.resolve()
+    if real in seen:        # reached a second time through a link or junction
+        return []
+    seen.add(real)
+    songs, subfolders = [], []
+    for p in sorted(folder.iterdir()):
+        try:
+            if p.is_dir():
+                # A link back to this folder or one above it would lead round in circles.
+                target = p.resolve()
+                if skip_stems and (p.name.lower() == "stems" or target.name.lower() == "stems"):
+                    continue
+                if not _is_hidden(p) and not real.is_relative_to(target):
+                    subfolders.append(p)
+            elif p.suffix.lower() in AUDIO_EXT and p.is_file():
+                songs.append(p)
+        except OSError:
+            continue
+    for sub in subfolders:
+        try:
+            songs += folder_audio(sub, seen, skip_stems=skip_stems)
+        except OSError:     # one unreadable subfolder doesn't lose the rest
+            continue
+    return songs
 
 
 @dataclass
@@ -830,7 +866,11 @@ def main(argv=None):
                 inputs.append(path)
                 continue
             try:
-                songs = sorted(q for q in path.iterdir() if q.is_file() and q.suffix.lower() in AUDIO_EXT)
+                real = path.resolve()
+                excluded = {a.output.resolve()} if a.output is not None else set()
+                if hits and (path.name.lower() == "stems" or real.name.lower() == "stems" or real in excluded):
+                    continue
+                songs = folder_audio(path, excluded - {real}, skip_stems=True)
             except OSError as exc:
                 print(f"Skipping {path}: {exc.strerror or exc}", file=sys.stderr)
                 continue
