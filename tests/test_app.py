@@ -1977,6 +1977,192 @@ def test_play_pressed_during_decode_keeps_playing_with_the_copy(monkeypatch, win
         window.close()
 
 
+def test_playback_moves_to_the_new_default_output(monkeypatch, tmp_path):
+    from PySide6.QtCore import QObject, Signal
+    from stemsplitter import player
+    x = np.random.default_rng(5).uniform(-0.5, 0.5, (48000, 2)).astype(np.float32)
+    stem = tmp_path / "stem.wav"
+    sf.write(str(stem), x, 48000, subtype="FLOAT")
+    default = {"id": b"speakers"}
+    opened, notices = [], []
+
+    class FakeDevice:                       # a sound card: the same name is the same device
+        def __init__(self, name):
+            self.name = name
+
+        def id(self):
+            return self.name
+
+        def isNull(self):
+            return False
+
+        def isFormatSupported(self, fmt):
+            return True
+
+    class FakeOutput:
+        def write(self, data):
+            return len(data)
+
+    class FakeSink:
+        def __init__(self, device, fmt):
+            self.device = device
+            opened.append(device.name)
+
+        def setBufferSize(self, n):
+            pass
+
+        def start(self):
+            return FakeOutput()
+
+        def error(self):
+            return SimpleNamespace(name="NoError")
+
+        def bytesFree(self):
+            return 1 << 16
+
+        def bufferSize(self):
+            return 1 << 16
+
+        def reset(self):
+            pass
+
+    class FakeMediaDevices(QObject):
+        audioOutputsChanged = Signal()
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            notices.append(self)
+
+        @staticmethod
+        def defaultAudioOutput():
+            return FakeDevice(default["id"])
+
+    monkeypatch.setattr(player, "QMediaDevices", FakeMediaDevices)
+    monkeypatch.setattr(player, "QAudioSink", FakeSink)
+    feeder = player._Feeder()
+    try:
+        feeder.load({"stem": stem})
+        feeder.play()                       # plays on the speakers
+        assert opened == [b"speakers"]
+
+        default["id"] = b"headphones"       # the headphones are plugged in during playback
+        for devices in notices:
+            devices.audioOutputsChanged.emit()
+        assert opened[-1] == b"headphones", f"playback stayed on {opened[-1]!r}"
+        assert feeder.sink is not None      # and it goes on playing, without a press of play
+    finally:
+        feeder.shutdown()
+
+
+def _fake_sound_cards(monkeypatch, player):
+    """Two outputs, speakers and headphones. `state` says which is the default, which fail to open
+    and which report a sound card error."""
+    from PySide6.QtCore import QObject, Signal
+    state = {"default": b"speakers", "broken": set(), "error": set()}
+    opened, devices_made = [], []
+
+    class FakeDevice:
+        def __init__(self, name):
+            self.name = name
+
+        def id(self):
+            return self.name
+
+        def isNull(self):
+            return False
+
+        def isFormatSupported(self, fmt):
+            return True
+
+    class FakeOutput:
+        def write(self, data):
+            return len(data)
+
+    class FakeSink:
+        def __init__(self, device, fmt):
+            self.device = device
+            opened.append(device.name)
+
+        def setBufferSize(self, n):
+            pass
+
+        def start(self):
+            return None if self.device.name in state["broken"] else FakeOutput()
+
+        def error(self):
+            failed = self.device.name in state["error"]
+            return SimpleNamespace(name="AudioIOError" if failed else "NoError")
+
+        def bytesFree(self):
+            return 1 << 16
+
+        def bufferSize(self):
+            return 1 << 16
+
+        def reset(self):
+            pass
+
+    class FakeMediaDevices(QObject):
+        audioOutputsChanged = Signal()
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            devices_made.append(self)
+
+        @staticmethod
+        def defaultAudioOutput():
+            return FakeDevice(state["default"])
+
+    monkeypatch.setattr(player, "QMediaDevices", FakeMediaDevices)
+    monkeypatch.setattr(player, "QAudioSink", FakeSink)
+    return state, opened, devices_made
+
+
+def _stem_file(tmp_path):
+    x = np.random.default_rng(6).uniform(-0.5, 0.5, (48000, 2)).astype(np.float32)
+    stem = tmp_path / "stem.wav"
+    sf.write(str(stem), x, 48000, subtype="FLOAT")
+    return stem
+
+
+def test_playback_moves_when_the_sound_card_fails_and_the_default_changed(monkeypatch, tmp_path):
+    from stemsplitter import player
+    state, opened, _ = _fake_sound_cards(monkeypatch, player)
+    feeder = player._Feeder()
+    try:
+        feeder.load({"stem": _stem_file(tmp_path)})
+        feeder.play()
+        assert opened == [b"speakers"]
+        state["error"].add(b"speakers")     # the speakers are unplugged: the card reports an error
+        state["default"] = b"headphones"
+        feeder._tick()
+        assert opened[-1] == b"headphones", f"playback stayed on {opened[-1]!r}"
+        assert feeder.sink is not None      # the rest of the song plays on the headphones
+    finally:
+        feeder.shutdown()
+
+
+def test_failed_move_to_new_default_says_the_sound_output_stopped(monkeypatch, tmp_path):
+    from stemsplitter import player
+    state, _, devices_made = _fake_sound_cards(monkeypatch, player)
+    feeder = player._Feeder()
+    failures, playing = [], []
+    feeder.failed.connect(failures.append)
+    feeder.playing.connect(playing.append)
+    try:
+        feeder.load({"stem": _stem_file(tmp_path)})
+        feeder.play()
+        state["broken"].add(b"headphones")  # the headphones are there but will not open
+        state["default"] = b"headphones"
+        for devices in devices_made:
+            devices.audioOutputsChanged.emit()
+        assert feeder.sink is None
+        assert playing[-1] is False
+        assert failures == ["The sound output stopped. Press play to try again."], failures
+    finally:
+        feeder.shutdown()
+
+
 def test_video_files_are_accepted_in_window_and_command_line(monkeypatch, window, tmp_path):
     from types import SimpleNamespace
     from unittest.mock import Mock

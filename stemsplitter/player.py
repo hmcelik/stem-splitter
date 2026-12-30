@@ -120,6 +120,9 @@ class _Feeder(QObject):
         self.gains: dict[str, float] = {}
         self.mixer: StemMixer | None = None
         self.sink = None
+        self.device_id = None                           # the output the sink is open on
+        self.devices = QMediaDevices(self)              # tells when the outputs change
+        self.devices.audioOutputsChanged.connect(self._outputs_changed)
         self.timer = None
 
     @Slot(object)
@@ -184,14 +187,33 @@ class _Feeder(QObject):
             fmt = device.preferredFormat()
         sink = QAudioSink(device, fmt)
         sink.setBufferSize(fmt.bytesForDuration(int(BUFFER_SECONDS * 1e6)))
+        self.device_id = device.id()
         return sink, fmt
+
+    def _default_changed(self) -> bool:
+        default = QMediaDevices.defaultAudioOutput()
+        return not default.isNull() and default.id() != self.device_id
+
+    @Slot()
+    def _outputs_changed(self):
+        """Headphones plugged in, another output picked, or the one in use gone: carry on from the
+        same place on the default output."""
+        if self.sink and self._default_changed():
+            self._move_to_default()
+
+    def _move_to_default(self):
+        at = self._audible()
+        self._stop_sink()
+        self.mixer.seek(at)
+        if not self._start_sink(tr("The sound output stopped. Press play to try again.")):
+            self.playing.emit(False)
 
     def _sink_error(self) -> str:
         # By name: PySide 6.12 has two versions of this enum, which never compare equal.
         name = self.sink.error().name
         return "" if name == "NoError" else name
 
-    def _start_sink(self) -> bool:
+    def _start_sink(self, failure: str | None = None) -> bool:
         try:
             self.sink, self.fmt = self._open_sink()
             self.out = self.sink.start()
@@ -199,7 +221,7 @@ class _Feeder(QObject):
                 raise RuntimeError(tr("The sound output couldn't be opened."))
         except Exception as e:
             self.sink = None
-            self.failed.emit(str(e))
+            self.failed.emit(failure or str(e))
             return False
         rate = self.fmt.sampleRate()
         self.resampler = None if rate == self.mixer.rate else soxr.ResampleStream(
@@ -246,6 +268,9 @@ class _Feeder(QObject):
             if not self._feed():
                 break
         if self._sink_error() not in ("", "UnderrunError"):
+            if self._default_changed():         # the output went away: carry on with the one left
+                self._move_to_default()
+                return
             at = self._audible()
             self._stop_sink()
             self.mixer.seek(at)
