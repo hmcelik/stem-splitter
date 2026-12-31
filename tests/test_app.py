@@ -1337,6 +1337,17 @@ def test_splitting_again_does_not_mix_stems(monkeypatch, window, song, tmp_path)
     assert len(list((tmp_path / "stems" / "song").iterdir())) == 6
 
 
+def test_the_worker_of_a_split_is_gone_before_the_next(monkeypatch, window, song, tmp_path):
+    """Left over, it was destroyed in the thread of the next split, which could freeze the window."""
+    monkeypatch.setattr(window.engine, "_get_separator", lambda *a: FakeSeparator())
+    window._set_out_dir(tmp_path / "stems")
+    window.add_files([song])
+    window.start()
+    worker = weakref.ref(window.worker)
+    wait_for(lambda: window.songs[0].state == "done" and not window.running_indices)
+    assert worker() is None
+
+
 def test_cancelling_a_second_split_keeps_the_first_stems(monkeypatch, window, song, tmp_path):
     fake = FakeSeparator()
     monkeypatch.setattr(window.engine, "_get_separator", lambda *a: fake)

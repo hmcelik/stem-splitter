@@ -775,6 +775,14 @@ class Engine:
             return tr("unknown ({reason})", reason=e)
 
     def run(self, job: Job, progress: Callable[[float, str], None] | None = None) -> Result:
+        try:
+            return self._run(job, progress)
+        finally:
+            # These keep `progress` alive, and with it the window's Worker. The next run would then
+            # destroy that Qt object in its own thread, which can lock up with the window's.
+            self._report = self._note = None
+
+    def _run(self, job: Job, progress: Callable[[float, str], None] | None) -> Result:
         self._cancel.clear()
         prog = progress or (lambda f, m: None)
         preset = PRESETS[job.preset]
