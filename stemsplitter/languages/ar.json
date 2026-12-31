@@ -155,6 +155,7 @@
  "Splits the vocals into the main vocal and harmonies, doubles and ad-libs": "يفصل الغناء إلى الصوت الرئيسي والهارموني والطبقات المضاعفة والارتجالات",
  "Standard": "قياسية",
  "Stem Splitter on GitHub": "Stem Splitter على GitHub",
+ "Stems missing": "مسارات مفقودة",
  "Stop splitting and quit?": "هل تريد إيقاف الفصل والخروج؟",
  "Tell me about new versions": "إعلامي بالإصدارات الجديدة",
  "The GPU ran out of memory. Close other apps that use it, such as games and browsers, and try again.": "نفدت ذاكرة معالج الرسومات. أغلق التطبيقات الأخرى التي تستخدمه، مثل الألعاب والمتصفحات، وحاول مجددًا.",

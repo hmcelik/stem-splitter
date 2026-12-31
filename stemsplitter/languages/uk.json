@@ -155,6 +155,7 @@
  "Splits the vocals into the main vocal and harmonies, doubles and ad-libs": "Ділить вокал на основний голос та гармонії, дабл-треки й едліби",
  "Standard": "Стандартна",
  "Stem Splitter on GitHub": "Stem Splitter на GitHub",
+ "Stems missing": "Немає стемів",
  "Stop splitting and quit?": "Зупинити розділення й вийти?",
  "Tell me about new versions": "Повідомляти про нові версії",
  "The GPU ran out of memory. Close other apps that use it, such as games and browsers, and try again.": "Відеокарті забракло пам'яті. Закрийте інші програми, які її використовують, наприклад ігри та браузери, і спробуйте ще раз.",

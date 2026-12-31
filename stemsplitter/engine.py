@@ -260,6 +260,34 @@ class Result:
     residual_db: float = float("nan")   # level of (mix - sum of stems) relative to mix, dB
     clipped: list[str] = field(default_factory=list)   # stems clipped by the chosen format
 
+    @property
+    def missing_stems(self) -> list[str]:
+        return [name for name, path in self.stems.items() if not Path(path).is_file()]
+
+    @property
+    def missing(self) -> bool:
+        return bool(self.missing_stems)
+
+    def to_dict(self) -> dict:
+        return {
+            "stems": {name: str(path) for name, path in self.stems.items()},
+            "full_stems": sorted(self.full_stems),
+            "sample_rate": self.sample_rate,
+            "residual_db": None if self.residual_db != self.residual_db else float(self.residual_db),
+            "clipped": list(self.clipped),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Result":
+        residual = data.get("residual_db")
+        return cls(
+            stems={name: Path(path) for name, path in data.get("stems", {}).items()},
+            full_stems=set(data.get("full_stems", [])),
+            sample_rate=int(data.get("sample_rate", 0)),
+            residual_db=float("nan") if residual is None else float(residual),
+            clipped=list(data.get("clipped", [])),
+        )
+
 
 class Cancelled(Exception):
     pass
@@ -747,6 +775,14 @@ class Engine:
             return tr("unknown ({reason})", reason=e)
 
     def run(self, job: Job, progress: Callable[[float, str], None] | None = None) -> Result:
+        try:
+            return self._run(job, progress)
+        finally:
+            # These keep `progress` alive, and with it the window's Worker. The next run would then
+            # destroy that Qt object in its own thread, which can lock up with the window's.
+            self._report = self._note = None
+
+    def _run(self, job: Job, progress: Callable[[float, str], None] | None) -> Result:
         self._cancel.clear()
         prog = progress or (lambda f, m: None)
         preset = PRESETS[job.preset]

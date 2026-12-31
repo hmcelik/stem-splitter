@@ -155,6 +155,7 @@
  "Splits the vocals into the main vocal and harmonies, doubles and ad-libs": "보컬을 메인 보컬과 화음, 더블링, 애드리브로 나눕니다",
  "Standard": "표준",
  "Stem Splitter on GitHub": "GitHub의 Stem Splitter",
+ "Stems missing": "스템 없음",
  "Stop splitting and quit?": "분리를 중단하고 종료할까요?",
  "Tell me about new versions": "새 버전 알리기",
  "The GPU ran out of memory. Close other apps that use it, such as games and browsers, and try again.": "GPU 메모리가 부족합니다. 게임이나 브라우저처럼 GPU를 쓰는 다른 앱을 닫고 다시 시도하세요.",

@@ -42,6 +42,7 @@
 - **Made for production.** Stems are lossless 32-bit float at the song's own sample rate and level, so with the leftover kept they add back up to the mix being separated.
 - **Strong open models.** BS-RoFormer, Mel-RoFormer, MDX23C and HTDemucs, with a choice of vocal model.
 - **Listen before you export.** All stems play in sync, with mute, solo, levels, meters and a loop.
+- **Reopen earlier splits.** Songs you split earlier are back in the list when you reopen the app, ready to play and export.
 - **Into your DAW.** Drag a finished stem straight from the app into your project.
 
 ## Download

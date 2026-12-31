@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import logging
 import os
 import re
@@ -151,7 +152,7 @@ class Worker(QObject):
 @dataclass
 class SongEntry:
     path: Path
-    state: str = "new"      # new, waiting, running, done, failed, cancelled
+    state: str = "new"      # new, waiting, running, done, unavailable, failed, cancelled
     status: str = ""
     length: str = ""        # once measured
     music: Music = Music(None)
@@ -165,6 +166,10 @@ class SongEntry:
 
     def set(self, state: str, status: str):
         self.state, self.status = state, status
+
+    def set_split(self):
+        """The song has stems. They can be moved or deleted at any time, also by hand."""
+        self.set("unavailable" if self.result.missing else "done", "")
 
     def info(self) -> str:
         """For the song list: length and tempo as far as they are known."""
@@ -325,6 +330,8 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._restore_settings()
+        self._restore_earlier_splits()
+        self._restored_only = bool(self.songs)
         self.device_label.setText(eng.Engine.device_info())
         # A loaded model fills much of the graphics memory, which games and other music software need.
         self.idle_timer = QTimer(self); self.idle_timer.setSingleShot(True)
@@ -333,7 +340,10 @@ class MainWindow(QMainWindow):
         self.clock = QTimer(self)
         self.clock.setInterval(1000)
         self.clock.timeout.connect(self._show_progress)
-        self.show_song(-1)
+        if self.songs:
+            self.queue.setCurrentRow(0)     # shows it; the files of the others are read when they are selected
+        else:
+            self.show_song(-1)
         self._apply_mix()
 
     # -- UI -----------------------------------------------------------------------
@@ -783,6 +793,32 @@ class MainWindow(QMainWindow):
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.out_dir)))
 
+    # -- earlier splits ---------------------------------------------------------------
+    def _save_earlier_splits(self):
+        """Remember the songs that have stems. One that is split again right now still counts, so
+        its old stems aren't forgotten if that is cancelled."""
+        self.settings.setValue("earlier_splits", json.dumps([
+            {"path": str(s.path), "folder": str(s.folder) if s.folder else None, "length": s.length,
+             "tempo": s.music.tempo and float(s.music.tempo), "result": s.result.to_dict()}
+            for s in self.songs if s.result]))
+
+    def _restore_earlier_splits(self):
+        try:
+            saved = json.loads(self.settings.value("earlier_splits") or "[]")
+        except (TypeError, ValueError):
+            saved = []
+        for entry in saved if isinstance(saved, list) else []:
+            try:
+                song = SongEntry(Path(entry["path"]), length=str(entry.get("length") or ""),
+                                 music=Music(entry.get("tempo") and float(entry["tempo"])),
+                                 result=eng.Result.from_dict(entry["result"]),
+                                 folder=Path(entry["folder"]) if entry.get("folder") else None)
+            except (AttributeError, KeyError, TypeError, ValueError):
+                continue        # written by another version, or damaged
+            if song.result.stems:
+                song.set_split()
+                self._add_song(song)
+
     # -- song list --------------------------------------------------------------------
     def pick_files(self):
         start = self.settings.value("last_open_dir", str(Path.home()))
@@ -794,24 +830,31 @@ class MainWindow(QMainWindow):
             self.add_files([Path(f) for f in files])
 
     def add_files(self, paths: list[Path]):
+        before = len(self.songs)
         known = {s.path for s in self.songs}
         for p in paths:
             if p in known:
                 continue
             known.add(p)
-            self.songs.append(SongEntry(p))
-            item = QListWidgetItem()
-            item.setData(SONG, self.songs[-1])
-            item.setData(Qt.AccessibleTextRole, p.stem)
-            item.setToolTip(str(p))
-            item.setFlags(item.flags() & ~Qt.ItemIsDropEnabled)     # songs go between others, not onto them
-            self.queue.addItem(item)
+            self._add_song(SongEntry(p))
             self.overviews.request(p)
             self.analyses.request(p)
         if self.queue.currentRow() < 0 and self.songs:
             self.queue.setCurrentRow(0)
+        elif len(self.songs) > before and self._restored_only:
+            self.queue.setCurrentRow(before)    # new songs matter more than those of the last time
+        self._restored_only = False
         self.queue.setFocus()
         self._refresh_buttons()
+
+    def _add_song(self, song: SongEntry):
+        self.songs.append(song)
+        item = QListWidgetItem()
+        item.setData(SONG, song)
+        item.setData(Qt.AccessibleTextRole, song.path.stem)
+        item.setToolTip(str(song.path))
+        item.setFlags(item.flags() & ~Qt.ItemIsDropEnabled)     # songs go between others, not onto them
+        self.queue.addItem(item)
 
     def _removable(self, r: int) -> bool:
         """Not a song that is being split, or was in this batch. "Remove finished songs" takes those."""
@@ -824,7 +867,7 @@ class MainWindow(QMainWindow):
             self._remove([r])
 
     def _finished_rows(self) -> list[int]:
-        return [i for i, s in enumerate(self.songs) if s.state == "done"]
+        return [i for i, s in enumerate(self.songs) if s.state in ("done", "unavailable")]
 
     def remove_finished(self):
         self._remove(self._finished_rows())
@@ -839,6 +882,7 @@ class MainWindow(QMainWindow):
             self.queue.takeItem(r)
             del self.songs[r]
         self.queue.blockSignals(False)
+        self._save_earlier_splits()
         # The worker counts its songs by their place in this list, so a removed one leaves a gap.
         self.running_indices = [None if i is None or i in rows else i - sum(r < i for r in rows)
                                 for i in self.running_indices]
@@ -854,6 +898,7 @@ class MainWindow(QMainWindow):
             order.insert(new, order.pop(old))
         self.running_indices = [None if i is None else rows.index(i) for i in self.running_indices]
         self._sort_waiting()
+        self._save_earlier_splits()
 
     def _sort_waiting(self):
         if self.worker:
@@ -894,7 +939,7 @@ class MainWindow(QMainWindow):
         sel = self.queue.currentRow()
         if sel < 0 or self.songs[sel] is self._exporting:      # its stems are being read
             return
-        todo = [sel] if only_this or self.songs[sel].state == "done" else self._to_split()
+        todo = [sel] if only_this or self.songs[sel].state in ("done", "unavailable") else self._to_split()
         todo = [i for i in todo if i not in self.running_indices]
         self._save_settings()
         for i in todo:
@@ -1004,7 +1049,8 @@ class MainWindow(QMainWindow):
         self.overviews.forget(res.stems.values())
         s.result = res
         s.mix = {}
-        s.set("done", "")
+        s.set_split()
+        self._save_earlier_splits()
         self._refresh_item(i)
         self.log_view.appendPlainText(f"{s.path.name}: leftover {res.residual_db:.0f} dB relative to the song")
         if res.clipped:
@@ -1033,7 +1079,7 @@ class MainWindow(QMainWindow):
     @staticmethod
     def _not_split(s: SongEntry):
         """After a cancelled run: stems of an earlier split are still there."""
-        s.set("done", "") if s.result else s.set("cancelled", tr("Cancelled"))
+        s.set_split() if s.result else s.set("cancelled", tr("Cancelled"))
 
     def _on_all_done(self):
         if self.thread:
@@ -1073,6 +1119,9 @@ class MainWindow(QMainWindow):
         self.song_title.setText(s.path.stem if s else "")
         self.file_label.setText("")
         if s:
+            if s.state in ("done", "unavailable"):
+                s.set_split()                   # looks again: a drive may be back, or stems deleted
+                self._refresh_item(i)
             self._add_track(Track(self.timeline, "original", s.path))
             if s.result and s.state not in ("waiting", "running"):
                 self._show_stems(s.result)
@@ -1102,7 +1151,7 @@ class MainWindow(QMainWindow):
     def _refresh_buttons(self):
         s = self.shown
         busy = self.queue.currentRow() in self.running_indices
-        mixing = bool(s and s.result) and not busy
+        mixing = bool(s and s.result) and not busy and any(t.present for t in self.tracks[1:])
         for action in (self.export_all_act, self.export_as_menu.menuAction(), self.export_mix_act):
             action.setEnabled(not self._exporting)
         self.export_mix_act.setText(tr("Saving a file…") if self._exporting else tr("Mix as one file…"))
@@ -1112,7 +1161,7 @@ class MainWindow(QMainWindow):
             b.setEnabled(bool(s))
         self.songs_label.setText(tr("Songs ({n})", n=len(self.songs)) if self.songs else tr("Songs"))
         n = len(self._to_split())
-        batch = bool(s) and not busy and s.state != "done" and n > 1
+        batch = bool(s) and not busy and s.state not in ("done", "unavailable") and n > 1
         self.only_btn.setVisible(batch)
         self.go_btn.setEnabled(bool(s) and not busy and s is not self._exporting)
         if self.worker and not busy:
@@ -1120,7 +1169,7 @@ class MainWindow(QMainWindow):
         elif batch:
             text = tr("Split all {n} songs", n=n)
         else:
-            text = tr("Split again") if s and s.state == "done" else tr("Split stems")
+            text = tr("Split again") if s and s.state in ("done", "unavailable") else tr("Split stems")
         self.go_btn.setText(text)
         waiting = sum(i is not None for i in self.running_indices)
         if not self._cancelled or not self.worker:
@@ -1132,8 +1181,11 @@ class MainWindow(QMainWindow):
                                      + tr("The log in the ••• menu has the details."))
 
     def _on_overview(self, path: Path, o):
+        # Without the song itself, its stems tell the length.
+        stand_in = (isinstance(o, Overview) and self.shown and not self.tracks[0].present
+                    and any(t.path == path for t in self.tracks[1:]))
         for i, s in enumerate(self.songs):
-            if s.path == path and isinstance(o, Overview):
+            if isinstance(o, Overview) and (s.path == path or stand_in and s is self.shown):
                 s.length = clock(o.seconds)
                 self._refresh_item(i)
         if not self.shown:
@@ -1145,6 +1197,7 @@ class MainWindow(QMainWindow):
             sound = (tr("mono") if o.channels == 1 else tr("stereo") if o.channels == 2
                      else tr("{n} channels", n=o.channels))
             self.file_label.setText(f"{path.suffix[1:].upper()}, {o.rate / 1000:g} kHz, {sound}")
+        if stand_in or path == self.shown.path and isinstance(o, Overview):
             self.timeline.set_length(o.seconds)
             self.time.show_time(self.timeline.pos, o.seconds)
         # One scale for all stems, so their heights compare.
@@ -1206,7 +1259,7 @@ class MainWindow(QMainWindow):
             self.overviews.request(t.path)
 
     def _load_player(self):
-        paths = {t.name: t.path for t in self.tracks if t.path}
+        paths = {t.name: t.path for t in self.tracks if t.present}
         song = paths.get("original")
         if song and not _libsndfile_reads(song):       # M4A, AAC...: play a decoded copy instead
             if not song.exists():                      # gone: left out, as before
@@ -1441,7 +1494,7 @@ class MainWindow(QMainWindow):
 
     def open_song_folder(self):
         if self.shown and self.shown.result:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(next(iter(self.shown.result.stems.values())).parent)))
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(next(t.path for t in self.tracks[1:] if t.present).parent)))
 
     def export_all(self, fmt: str | None = None):
         """Copy all stems to a folder, or save them there in another format."""
@@ -1451,7 +1504,7 @@ class MainWindow(QMainWindow):
         d = QFileDialog.getExistingDirectory(self, tr("Copy all stems to"), str(self.out_dir))
         if not d:
             return
-        folder, stems = Path(d), dict(s.result.stems)
+        folder, stems = Path(d), {n: p for n, p in s.result.stems.items() if p.is_file()}
         files = list(stems.values())
         new = [(p, folder / (eng.output_path(p, fmt) if fmt else p).name) for p in files]
         there = [(p, dest) for p, dest in new if dest.exists()]
@@ -1493,7 +1546,7 @@ class MainWindow(QMainWindow):
         elif (hit := track_key(e)) is not None:
             if not e.isAutoRepeat():
                 idx, solo = hit
-                if idx < len(self.tracks) and self.tracks[idx].path:
+                if idx < len(self.tracks) and self.tracks[idx].present:
                     (self.tracks[idx].solo if solo else self.tracks[idx].mute).click()
         else:
             super().keyPressEvent(e)
@@ -1549,6 +1602,7 @@ class MainWindow(QMainWindow):
         self.overviews.close()
         self.analyses.close()
         self._save_settings()
+        self._save_earlier_splits()     # with lengths and tempos that were found since
         super().closeEvent(e)
 
 

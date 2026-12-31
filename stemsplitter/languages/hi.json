@@ -155,6 +155,7 @@
  "Splits the vocals into the main vocal and harmonies, doubles and ad-libs": "वोकल को मुख्य आवाज़ और हार्मनी, डबल व ऐड-लिब में बाँटता है",
  "Standard": "सामान्य",
  "Stem Splitter on GitHub": "GitHub पर Stem Splitter",
+ "Stems missing": "स्टेम गायब",
  "Stop splitting and quit?": "काम रोककर बंद करें?",
  "Tell me about new versions": "नए वर्शन की जानकारी दें",
  "The GPU ran out of memory. Close other apps that use it, such as games and browsers, and try again.": "GPU की मेमोरी कम पड़ गई। गेम और ब्राउज़र जैसे उसे इस्तेमाल करने वाले दूसरे ऐप बंद करके फिर कोशिश करें।",

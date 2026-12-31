@@ -715,10 +715,11 @@ class TrackHeader(QWidget):
     def __init__(self, name: str, path: Path | None, child: bool):
         super().__init__()
         self.name, self.path, self.child = name, path, child
-        self.dimmed = path is None
+        self.present = path is not None and path.is_file()
+        self.dimmed = not self.present
         self._press: QPoint | None = None
         self.setFixedWidth(self.WIDTH)
-        if path:
+        if self.present:
             self.setCursor(Qt.OpenHandCursor)
 
     def paintEvent(self, _):
@@ -734,7 +735,7 @@ class TrackHeader(QWidget):
         p.fillRect(QRect(w - 1, 0, 1, h), QColor(EDGE))
 
     def mousePressEvent(self, e):
-        if e.button() == Qt.LeftButton and self.path:
+        if e.button() == Qt.LeftButton and self.present:
             self._press = e.position().toPoint()
 
     def mouseReleaseEvent(self, _):
@@ -765,6 +766,7 @@ class Track(QWidget):
         super().__init__()
         self.name, self.path, self.full = name, path, full
         self.head = TrackHeader(name, path, child)
+        self.present = self.head.present         # there is a file to play
         self.lane = Lane(timeline, stem_color(name))
         self.setMinimumHeight(56)
         self.setMaximumHeight(104)
@@ -803,10 +805,13 @@ class Track(QWidget):
         inner.setSpacing(8)
         inner.addLayout(text, 1); inner.addWidget(self.meter)
 
-        if path is None:
+        if not self.present:
             for w in (self.mute, self.solo, self.fader, self.readout, self.meter, self.note):
                 w.hide()
             self.title.setObjectName("soft")
+            if path is not None:
+                self.note.setText(tr("Not found"))
+                self.note.show()
         elif full:
             self.mute.setChecked(True)          # its parts are playing already
         self.mute.toggled.connect(self.changed)
@@ -839,7 +844,7 @@ class Track(QWidget):
         self.changed.emit()
 
     def contextMenuEvent(self, e):
-        if not self.path:
+        if not self.present:
             return
         menu = QMenu(self)
         if self.name != "original":
@@ -910,6 +915,8 @@ class SongDelegate(QStyledItemDelegate):
         elif s.state == "done":
             right = tr("{n} stems", n=len(s.result.stems) - len(s.result.full_stems))
             color = METER[0]
+        elif s.state == "unavailable":
+            right, color = tr("Stems missing"), WARNING
         elif s.state == "failed":
             right, color = tr("Failed"), WARNING
         p.setPen(QColor(SOFT))

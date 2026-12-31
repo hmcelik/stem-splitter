@@ -1,4 +1,5 @@
 """Fast checks that need no model downloads:  python -m pytest tests/test_app.py"""
+import json
 import os
 import shutil
 import subprocess
@@ -1336,6 +1337,17 @@ def test_splitting_again_does_not_mix_stems(monkeypatch, window, song, tmp_path)
     assert len(list((tmp_path / "stems" / "song").iterdir())) == 6
 
 
+def test_the_worker_of_a_split_is_gone_before_the_next(monkeypatch, window, song, tmp_path):
+    """Left over, it was destroyed in the thread of the next split, which could freeze the window."""
+    monkeypatch.setattr(window.engine, "_get_separator", lambda *a: FakeSeparator())
+    window._set_out_dir(tmp_path / "stems")
+    window.add_files([song])
+    window.start()
+    worker = weakref.ref(window.worker)
+    wait_for(lambda: window.songs[0].state == "done" and not window.running_indices)
+    assert worker() is None
+
+
 def test_cancelling_a_second_split_keeps_the_first_stems(monkeypatch, window, song, tmp_path):
     fake = FakeSeparator()
     monkeypatch.setattr(window.engine, "_get_separator", lambda *a: fake)
@@ -2584,3 +2596,156 @@ def test_the_selected_song_is_measured_before_the_others(window):
     go.set()
     wait_for(lambda: not loader.pending)
     assert order == ["a", "d", "b", "c"]
+
+
+# -- earlier splits --------------------------------------------------------------------
+
+def test_result_round_trips_through_json(tmp_path):
+    stem = tmp_path / "vocals.wav"
+    stem.write_bytes(b"x")
+    result = eng.Result({"vocals": stem}, {"vocals"}, 44100)
+    restored = eng.Result.from_dict(json.loads(json.dumps(result.to_dict())))
+    assert restored.stems == {"vocals": stem}
+    assert restored.full_stems == {"vocals"}
+    assert restored.sample_rate == 44100
+    assert np.isnan(restored.residual_db)       # NaN survives as JSON null
+    assert not restored.missing
+    result.residual_db = np.float32(-60)        # what a real split gives
+    assert eng.Result.from_dict(json.loads(json.dumps(result.to_dict()))).residual_db == -60
+
+
+def test_result_reports_missing_stems(tmp_path):
+    result = eng.Result({"vocals": tmp_path / "gone.wav"}, set(), 44100)
+    assert result.missing
+    assert result.missing_stems == ["vocals"]
+
+
+@pytest.fixture
+def reopen(window):
+    """Open the app again with the songs that were split earlier."""
+    from stemsplitter.gui import MainWindow
+    opened = []
+
+    def reopen():
+        w = MainWindow()
+        opened.append(w)
+        return w
+    yield reopen
+    for w in opened:
+        w.worker = None
+        w.close()
+
+
+def remember(window, folder, *names):
+    """Songs with two stems, as if they had been split earlier."""
+    from stemsplitter.gui import SongEntry
+    x = np.random.default_rng(0).uniform(-0.5, 0.5, (48000 * SECONDS, 2)).astype(np.float32)
+    songs = []
+    for name in names:
+        stems = {s: folder / name / f"{s}.wav" for s in ("vocals", "instrumental")}
+        (folder / name).mkdir(parents=True)
+        for p in (folder / f"{name}.wav", *stems.values()):
+            sf.write(str(p), x, 48000, subtype="FLOAT")
+        songs.append(SongEntry(folder / f"{name}.wav", "done", result=eng.Result(stems, set(), 48000, -60.0),
+                               folder=folder / name))
+    window.songs = songs
+    window._save_earlier_splits()
+    window.songs = []
+    return songs
+
+
+def test_songs_split_earlier_are_back(monkeypatch, window, song, tmp_path, reopen):
+    monkeypatch.setattr(window.engine, "_get_separator", lambda *a: FakeSeparator())
+    window._set_out_dir(tmp_path / "stems")
+    window.add_files([song])
+    window.start()
+    wait_for(lambda: window.songs[0].state == "done" and not window.running_indices)
+    w = reopen()
+    assert [(s.path, s.state, s.folder) for s in w.songs] == [(song, "done", window.songs[0].folder)]
+    assert w.songs[0].result.stems == window.songs[0].result.stems
+    assert w.shown is w.songs[0] and set(w._loaded) == {"original", *w.songs[0].result.stems}
+    wait_for(lambda: w.timeline.length)
+
+    w.remove_finished()
+    assert not reopen().songs
+
+
+def test_earlier_split_plays_without_the_original(window, tmp_path, reopen):
+    s, = remember(window, tmp_path, "song")
+    s.path.unlink()
+    w = reopen()
+    assert w.songs[0].state == "done" and set(w._loaded) == {"vocals", "instrumental"}
+    wait_for(lambda: w.timeline.length)
+    assert w.timeline.length == pytest.approx(SECONDS) and w.songs[0].length == "0:02"
+    assert w.tracks[0].note.text() == "Not found" and w.tracks[0].mute.isHidden()
+
+
+def test_earlier_split_with_missing_stems(monkeypatch, window, tmp_path, reopen):
+    from PySide6.QtWidgets import QFileDialog
+    s, = remember(window, tmp_path, "song")
+    s.result.stems["vocals"].unlink()
+    w = reopen()
+    assert w.songs[0].state == "unavailable" and set(w._loaded) == {"original", "instrumental"}
+    assert [t.note.text() for t in w.tracks if not t.present] == ["Not found"]
+
+    # The stems that are left can still be saved.
+    dest = tmp_path / "copies"
+    dest.mkdir()
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a: str(dest))
+    w.export_all()
+    wait_for(lambda: not w._exporting)
+    assert [p.name for p in dest.iterdir()] == ["instrumental.wav"]
+
+    # It can be split again, and other songs in the list are left alone.
+    w.add_files([tmp_path / "copies" / "instrumental.wav"])
+    w.queue.setCurrentRow(0)
+    launched = []
+    monkeypatch.setattr(w, "_launch", launched.append)
+    assert w.go_btn.text() == "Split again"
+    w.start()
+    assert launched == [[0]]
+
+
+def test_earlier_split_with_all_stems_missing(window, tmp_path, reopen):
+    s, = remember(window, tmp_path, "song")
+    for p in s.result.stems.values():
+        p.rename(p.with_suffix(".moved"))
+    w = reopen()
+    assert w.songs[0].state == "unavailable"
+    assert not w.export_btn.isEnabled() and not w.open_folder_btn.isEnabled() and w.go_btn.isEnabled()
+    for p in s.result.stems.values():           # for example the drive is connected again
+        p.with_suffix(".moved").rename(p)
+    w.show_song(0)
+    assert w.songs[0].state == "done" and w.export_btn.isEnabled()
+
+
+def test_earlier_splits_keep_their_order_and_survive_a_cancelled_split(window, tmp_path, reopen):
+    from PySide6.QtCore import QModelIndex
+    remember(window, tmp_path, "a", "b", "c")
+    w = reopen()
+    w.queue.model().moveRow(QModelIndex(), 2, QModelIndex(), 0)
+    assert [s.path.stem for s in reopen().songs] == ["c", "a", "b"]
+    w.songs[0].set("waiting", "")               # is split again when the app closes
+    w._save_earlier_splits()
+    assert [(s.path.stem, s.state) for s in reopen().songs] == [(n, "done") for n in "cab"]
+
+
+def test_only_the_shown_earlier_split_is_read_at_the_start(window, tmp_path, reopen):
+    a, b = remember(window, tmp_path, "a", "b")
+    w = reopen()
+    wait_for(lambda: not w.overviews.pending)
+    assert set(w.overviews.known) == {a.path, *a.result.stems.values()}
+
+
+def test_new_song_is_selected_after_reopening(window, song, tmp_path, reopen):
+    remember(window, tmp_path, "a")
+    w = reopen()
+    w.add_files([song])
+    assert w.shown.path == song and w.go_btn.text() == "Split stems"
+
+
+@pytest.mark.parametrize("saved", ["{", "3", "[3, {}]", '[{"path": "a.wav", "result": null}]',
+                                   '[{"path": "a.wav", "result": {"stems": {}}}]'])
+def test_damaged_list_of_earlier_splits(window, reopen, saved):
+    window.settings.setValue("earlier_splits", saved)
+    assert not reopen().songs
