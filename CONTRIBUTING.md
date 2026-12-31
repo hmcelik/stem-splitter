@@ -35,6 +35,8 @@ If Qt reports a missing library on Ubuntu or Debian, install these:
 sudo apt-get install libegl1 libgl1 libxkbcommon0 libdbus-1-3 libpulse0 libva2 libva-drm2 libva-x11-2 libxrandr2 libxrender1
 ```
 
+On X11, Qt also needs `libxcb-cursor0`.
+
 On Windows, create the environment with `py -m venv .venv-dev` and activate it with `.venv-dev\Scripts\activate`. The other commands are the same.
 
 The tests use a stand-in for the separation models and finish in seconds. The app shows `Device: unknown` in this setup, which is expected.
@@ -43,11 +45,13 @@ The tests use a stand-in for the separation models and finish in seconds. The ap
 
 For work on the models or the separation itself. This installs PyTorch, which is a few GB on Windows with an NVIDIA GPU.
 
-| | Windows | Mac |
+| | Windows | Mac or Linux |
 |---|---|---|
 | Install | `setup.bat` | `./setup.sh` |
 | Activate | `.venv\Scripts\activate` | `source .venv/bin/activate` |
 | Start the app | `python app.py` | `python app.py` |
+
+On Linux, install the [packages listed in the README](README.md#linux) first.
 
 Then try a real separation:
 
@@ -80,7 +84,7 @@ stemsplitter/theme.py     colors, fonts, style sheet
 stemsplitter/i18n.py      languages of the window
 stemsplitter/languages/   one file with translations per language
 setup.bat / run.bat       installer and launcher (Windows)
-setup.sh / run.sh         the same for running from source on a Mac
+setup.sh / run.sh         the same for running from source on a Mac or Linux
 packaging/                Mac app and .dmg build
 tests/                    fast tests and end-to-end smoke test
 .github/workflows/        checks and release packaging
