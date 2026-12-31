@@ -155,6 +155,7 @@
  "Splits the vocals into the main vocal and harmonies, doubles and ad-libs": "Sépare la voix en voix principale et harmonies, doublages et ad-libs",
  "Standard": "Standard",
  "Stem Splitter on GitHub": "Stem Splitter sur GitHub",
+ "Stems missing": "Stems manquants",
  "Stop splitting and quit?": "Arrêter la séparation et quitter ?",
  "Tell me about new versions": "M'avertir des nouvelles versions",
  "The GPU ran out of memory. Close other apps that use it, such as games and browsers, and try again.": "Le GPU n'a plus assez de mémoire. Fermez les autres applications qui l'utilisent, comme les jeux et les navigateurs, et réessayez.",

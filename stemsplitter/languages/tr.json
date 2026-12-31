@@ -155,6 +155,7 @@
  "Splits the vocals into the main vocal and harmonies, doubles and ad-libs": "Vokali ana vokal ile armoniler, dublajlar ve ad-lib'ler olarak ayırır",
  "Standard": "Standart",
  "Stem Splitter on GitHub": "GitHub'da Stem Splitter",
+ "Stems missing": "Stemler eksik",
  "Stop splitting and quit?": "Ayırma durdurulup çıkılsın mı?",
  "Tell me about new versions": "Yeni sürümleri bana bildir",
  "The GPU ran out of memory. Close other apps that use it, such as games and browsers, and try again.": "Ekran kartının belleği yetmedi. Oyun ve tarayıcı gibi onu kullanan diğer uygulamaları kapatıp tekrar dene.",

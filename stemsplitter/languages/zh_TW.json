@@ -155,6 +155,7 @@
  "Splits the vocals into the main vocal and harmonies, doubles and ad-libs": "將人聲分為主唱，以及和聲、疊唱和即興演唱",
  "Standard": "標準",
  "Stem Splitter on GitHub": "GitHub 上的 Stem Splitter",
+ "Stems missing": "缺少分軌",
  "Stop splitting and quit?": "停止分離並結束嗎？",
  "Tell me about new versions": "有新版本時通知我",
  "The GPU ran out of memory. Close other apps that use it, such as games and browsers, and try again.": "GPU 記憶體不足。請關閉遊戲、瀏覽器等其他佔用 GPU 的應用程式，然後重試。",
