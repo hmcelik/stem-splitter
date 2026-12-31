@@ -67,6 +67,8 @@ The first start installs everything automatically: Python if it's missing, then 
 
 **Requirements:** Windows 10/11 64-bit. An **NVIDIA GPU** is strongly recommended. It works on CPU, but slowly.
 
+On Linux, [run it from source](#linux).
+
 > Why not a single `.exe` on Windows? The GPU build of PyTorch alone is larger than GitHub's 2 GB limit per release file. The installer approach also keeps the download small and lets anyone edit the code.
 
 ## Features
@@ -139,6 +141,35 @@ cd stem-splitter
 ```
 
 `./packaging/build_macos.sh` builds the `.app` and `.dmg` into `dist/`.
+
+### Linux
+
+There's no ready-made download for Linux yet, but it runs from source. One of the packages is compiled during setup, which needs a C compiler and the Python headers.
+
+Fedora:
+
+```sh
+sudo dnf install python3.12-devel gcc
+```
+
+Ubuntu 24.04:
+
+```sh
+sudo apt-get install python3.12-venv python3.12-dev gcc
+```
+
+Then the same as on a Mac:
+
+```sh
+git clone https://github.com/hmcelik/stem-splitter.git
+cd stem-splitter
+./setup.sh
+./run.sh
+```
+
+If you use another Python version (3.10 to 3.13), install the packages for that one. If Qt reports a missing library, see [the list in CONTRIBUTING.md](CONTRIBUTING.md#quick-setup).
+
+NVIDIA GPUs are used automatically. The bottom left corner of the window shows what the app runs on, for example `CUDA - NVIDIA GeForce RTX 3060 (12 GB)`, or `CPU` when it found no usable GPU. `./setup.sh` prints the same at the end. Messages and errors are printed in the terminal, and models are stored in `~/.local/share/StemSplitter/models`.
 
 ### Windows
 
