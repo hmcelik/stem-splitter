@@ -13,7 +13,7 @@
   <a href="https://github.com/hmcelik/stem-splitter/releases/latest"><img src="https://img.shields.io/github/v/release/hmcelik/stem-splitter?label=release" alt="Latest release"></a>
   <a href="https://github.com/hmcelik/stem-splitter/releases"><img src="https://img.shields.io/github/downloads/hmcelik/stem-splitter/total" alt="Downloads"></a>
   <a href="https://github.com/hmcelik/stem-splitter/actions/workflows/ci.yml"><img src="https://github.com/hmcelik/stem-splitter/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/hmcelik/stem-splitter" alt="MIT license"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license"></a>
 </p>
 
 <p align="center">
