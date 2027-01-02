@@ -279,6 +279,107 @@ def column(*parts) -> QWidget:
 
 
 # --------------------------------------------------------------------------------------
+# Downloaded models
+# --------------------------------------------------------------------------------------
+
+def model_name(file: str) -> tuple[str, str]:
+    """A model's name and what it's for. The second is empty for one that the app doesn't know."""
+    if file in eng.VOCAL_MODELS:
+        return tr(eng.VOCAL_MODELS[file]), tr("Vocals")
+    return {
+        eng.SW_6STEM: ("BS-RoFormer SW", tr("{n} stems", n=6)),
+        eng.DEMUCS_FT: ("HTDemucs FT", tr("{n} stems", n=4)),
+        eng.KARAOKE_MODEL: ("BS-RoFormer Karaoke (frazer, becruily)", tr("Lead / backing vocals")),
+        eng.DEREVERB_MODEL: ("Mel-RoFormer De-Reverb (anvuew)", tr("Dry vocal / reverb")),
+        eng.DRUMSEP_MODEL: ("MDX23C DrumSep (aufr33, jarredou)", tr("Drum kit pieces")),
+    }.get(file, (file, ""))
+
+
+def file_size(size: int) -> str:
+    return isolated(f"{size / 1e9:.1f} GB" if size >= 999.5e6 else f"{max(round(size / 1e6), 1)} MB")
+
+
+class ModelsWindow(QDialog):
+    """Lists the downloaded models and deletes them. `busy` tells whether songs are being split, `release`
+    drops the model that is loaded."""
+
+    def __init__(self, parent: QWidget, busy: Callable[[], bool], release: Callable[[], None]):
+        super().__init__(parent)
+        self.busy, self.release = busy, release
+        self.setWindowTitle(tr("Downloaded models"))
+        self.resize(560, 480)
+        self.rows: list[tuple[eng.DownloadedModel, QPushButton]] = []
+        self.list = QScrollArea(); self.list.setWidgetResizable(True); self.list.setFrameShape(QFrame.NoFrame)
+        self.note = label(soft=True, px=12, wrap=True)
+        self.total = label(weight=QFont.DemiBold)
+        foot = QHBoxLayout()
+        foot.addWidget(self.total, 1); foot.addWidget(button(tr("Open folder"), self.open_folder))
+        lay = QVBoxLayout(self)
+        lay.setSpacing(10)
+        lay.addWidget(self.list, 1); lay.addWidget(self.note); lay.addLayout(foot)
+
+    def refresh(self):
+        try:
+            models, problem = eng.downloaded_models(), ""
+        except OSError as e:            # on a drive that isn't connected, for example
+            models, problem = [], tr("The models folder can't be opened") + f": {e.strerror or e}"
+        self.rows = []
+        content = QWidget()
+        lay = QVBoxLayout(content)
+        lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(0)
+        for m in models:
+            name, purpose = model_name(m.file)
+            text = QVBoxLayout(); text.setSpacing(2)
+            title = label(isolated(name), wrap=True)
+            if self.isRightToLeft():        # where Qt would put an English name on the left
+                title.setAlignment(Qt.AlignRight | Qt.AlignAbsolute)
+            text.addWidget(title)
+            if purpose:
+                text.addWidget(label(purpose, soft=True, px=12))
+            delete = button(tr("Delete"), lambda m=m: self.delete(m))
+            delete.setAccessibleName(tr("Delete {model}", model=name))
+            delete.setEnabled(not self.busy())
+            row = QHBoxLayout()
+            set_margins(row, 2, 8, 8, 8)
+            row.setSpacing(12)
+            row.addLayout(text, 1); row.addWidget(label(file_size(m.size), soft=True)); row.addWidget(delete)
+            lay.addLayout(row); lay.addWidget(line())
+            self.rows.append((m, delete))
+        if not models:
+            lay.addWidget(label(problem or tr("No models yet. Each one is downloaded when it's first needed."),
+                                soft=True, wrap=True))
+        lay.addStretch(1)
+        if old := self.list.takeWidget():
+            old.deleteLater()           # not at once: the click on its button is still being handled
+        self.list.setWidget(content)
+        self.note.setText(tr("Models can't be deleted while songs are being split.") if self.busy()
+                          else tr("A deleted model is downloaded again when it's needed."))
+        self.note.setVisible(bool(models))
+        self.total.setText(tr("Total: {size}", size=file_size(sum(m.size for m in models))) if models else "")
+
+    def delete(self, m: eng.DownloadedModel):
+        name = model_name(m.file)[0]
+        if self.busy() or QMessageBox.question(
+                self, tr("Delete this model?"), f"{name}\n{file_size(m.size)}",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        self.release()          # Windows doesn't delete files that are in use
+        try:
+            m.delete()
+        except OSError as e:
+            QMessageBox.critical(self, tr("The model couldn't be deleted"), f"{e.filename}\n{e.strerror or e}")
+        self.refresh()
+
+    def open_folder(self):
+        try:
+            folder = eng.models_dir()
+        except OSError as e:
+            QMessageBox.critical(self, tr("The models folder can't be opened"), f"{e.filename}\n{e.strerror or e}")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+
+# --------------------------------------------------------------------------------------
 # Main window
 # --------------------------------------------------------------------------------------
 
@@ -349,6 +450,7 @@ class MainWindow(QMainWindow):
     # -- UI -----------------------------------------------------------------------
     def _build_ui(self):
         self._build_log()
+        self.models_window = ModelsWindow(self, lambda: bool(self.worker), self.engine.release)
         self._build_actions()
         split = QSplitter(Qt.Horizontal)
         split.setHandleWidth(1)
@@ -644,6 +746,7 @@ class MainWindow(QMainWindow):
         self.menu_actions = [
             act(tr("Add songs…"), self.pick_files, QKeySequence.Open),
             act(tr("Open output folder"), self.open_out_dir),
+            act(tr("Downloaded models…"), self.show_models),
             None,
             act(tr("Show log"), self.show_log, QKeySequence("Ctrl+L")),
             act(tr("Report a problem"), lambda: QDesktopServices.openUrl(QUrl(REPO + "/issues"))),
@@ -655,8 +758,8 @@ class MainWindow(QMainWindow):
             a.setMenuRole(QAction.MenuRole.NoRole)
         if eng.IS_MAC:
             bar = self.menuBar()
-            self._fill_menu(bar.addMenu(tr("File")), self.menu_actions[:2])
-            self._fill_menu(bar.addMenu(tr("Help")), self.menu_actions[3:])
+            self._fill_menu(bar.addMenu(tr("File")), self.menu_actions[:3])
+            self._fill_menu(bar.addMenu(tr("Help")), self.menu_actions[4:])
 
     def _fill_menu(self, menu: QMenu, actions=None) -> QMenu:
         for a in actions or self.menu_actions:
@@ -683,6 +786,17 @@ class MainWindow(QMainWindow):
         self.update_label.setText(f'<a href="{REPO}/releases/latest" style="color: {theme.ACCENT}">'
                                   f'{tr("Version {version} is out", version=version)}</a>')
         self.update_label.show()
+
+    def show_models(self):
+        self.models_window.refresh()
+        self.models_window.show()
+        self.models_window.raise_()
+        self.models_window.activateWindow()
+
+    def _models_changed(self):
+        """A split began, which may use any of the models, or ended, which may have downloaded some."""
+        if self.models_window.isVisible():
+            self.models_window.refresh()
 
     def show_log(self):
         self.log_window.show()
@@ -973,6 +1087,7 @@ class MainWindow(QMainWindow):
         self.worker.all_done.connect(self._on_all_done)
         self.thread.start()
         self.clock.start()
+        self._models_changed()
 
     def _keep_awake(self, on: bool):
         """Stop the computer from going to sleep in the middle of a split. The screen may turn off."""
@@ -1095,6 +1210,7 @@ class MainWindow(QMainWindow):
             self._launch(left)
             return
         self.idle_timer.start()
+        self._models_changed()
         for i in left:
             self._not_split(self.songs[i])
         self.queue.viewport().update()

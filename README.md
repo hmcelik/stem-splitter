@@ -211,6 +211,7 @@ The [wiki](https://github.com/hmcelik/stem-splitter/wiki) has a full guide and m
 - **Very slow on an NVIDIA GPU:** the same helps here, and so does *Fast* or *Standard* quality.
 - **AMD / Intel GPU on Windows:** these aren't used, and songs are split on the CPU. The models this app uses don't run on them through DirectML, so installing `torch-directml` doesn't help.
 - **Model download fails:** check access to github.com and huggingface.co. Models are stored in `%LOCALAPPDATA%\StemSplitter\models` on Windows and `~/Library/Application Support/StemSplitter/models` on a Mac.
+- **Models take up too much space:** **••• > Downloaded models…** shows their sizes and deletes the ones you don't need. A deleted model is downloaded again when it's needed.
 
 ## Contributing
 
