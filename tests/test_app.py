@@ -2749,3 +2749,128 @@ def test_new_song_is_selected_after_reopening(window, song, tmp_path, reopen):
 def test_damaged_list_of_earlier_splits(window, reopen, saved):
     window.settings.setValue("earlier_splits", saved)
     assert not reopen().songs
+
+
+# -- downloaded models --------------------------------------------------------------------
+
+@pytest.fixture
+def models(monkeypatch, tmp_path):
+    folder = tmp_path / "models"
+    monkeypatch.setenv("STEMSPLITTER_MODELS", str(folder))
+
+    def add(**sizes):
+        folder.mkdir(exist_ok=True)
+        for name, size in sizes.items():
+            with open(folder / name, "wb") as f:
+                f.truncate(size)            # takes no space on most disks
+    add(**{eng.SW_6STEM: 3_000_000, "BS-Roformer-SW.yaml": 1000, "download_checks.json": 5000})
+    return SimpleNamespace(folder=folder, add=lambda sizes: add(**sizes),
+                           names=lambda: sorted(p.name for p in folder.iterdir()))
+
+
+def test_downloaded_models_have_all_their_files(models):
+    demucs = (eng.DEMUCS_FT, *eng.MODEL_FILES[eng.DEMUCS_FT])
+    models.add({name: 1_000_000 for name in demucs})
+    models.add({"custom.ckpt": 7, "notes.txt": 9})
+    models.add({f"{eng.DRUMSEP_MODEL}.123.partial": 400})       # the app was killed during this download
+    models.add({"config_mel_band_roformer_vocals_gabox.yaml": 50})      # its model isn't there
+    found = {m.file: m for m in eng.downloaded_models()}
+    assert list(found) == [eng.SW_6STEM, eng.DEMUCS_FT, eng.DRUMSEP_MODEL, "custom.ckpt"]
+    assert [m.size for m in found.values()] == [3_001_000, 5_000_000, 400, 7]
+    found[eng.DEMUCS_FT].delete()
+    found[eng.DRUMSEP_MODEL].delete()
+    assert models.names() == sorted([eng.SW_6STEM, "BS-Roformer-SW.yaml", "custom.ckpt", "notes.txt",
+                                     "download_checks.json", "config_mel_band_roformer_vocals_gabox.yaml"])
+
+
+def test_every_model_of_the_app_is_known(window):
+    from stemsplitter import gui
+    used = {eng.SW_6STEM, eng.DEMUCS_FT, *eng.VOCAL_MODELS, eng.KARAOKE_MODEL, eng.DEREVERB_MODEL, eng.DRUMSEP_MODEL}
+    assert set(eng.MODEL_FILES) == used
+    assert all(all(gui.model_name(file)) for file in used)
+
+
+def test_model_files_match_the_library():
+    """With the real library, where it is installed (not in requirements-dev.txt)."""
+    from importlib import resources
+    library = pytest.importorskip("audio_separator")
+    lists = json.loads((resources.files(library) / "models.json").read_text(encoding="utf-8"))
+    configs = {file: config for models in lists.values() for files in models.values() if isinstance(files, dict)
+               for file, config in files.items()}
+    checked = [file for file in eng.MODEL_FILES if file in configs]
+    assert len(checked) >= 7            # the other two are in a list that is downloaded
+    for file in checked:
+        assert eng.MODEL_FILES[file] == (configs[file],)
+
+
+def texts_in(widget):
+    from PySide6.QtWidgets import QLabel
+    return [w.text() for w in widget.findChildren(QLabel) if w.text()]
+
+
+def test_models_window_lists_and_deletes(monkeypatch, window, models):
+    from PySide6.QtWidgets import QMessageBox
+    models.add({"custom.ckpt": 1_500_000_000})
+    window.show_models()
+    w = window.models_window
+    assert w.isVisible() and {"BS-RoFormer SW", "3 MB", "custom.ckpt", "1.5 GB", "Total: 1.5 GB"} <= set(texts_in(w))
+
+    asked, released, answer = [], [], QMessageBox.No
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: asked.append(a[2]) or answer)
+    monkeypatch.setattr(w, "release", lambda: released.append(models.names()))
+    w.rows[0][1].click()
+    assert "BS-RoFormer SW" in asked[0] and "3 MB" in asked[0]
+    assert eng.SW_6STEM in models.names() and not released
+    answer = QMessageBox.Yes
+    w.rows[0][1].click()
+    assert models.names() == ["custom.ckpt", "download_checks.json"]
+    assert eng.SW_6STEM in released[0]          # the loaded model is dropped before its file is deleted
+    assert [m.file for m, _ in w.rows] == ["custom.ckpt"]
+    w.rows[0][1].click()
+    assert not w.rows and any("No models yet" in t for t in texts_in(w))
+    w.close()
+
+
+def test_a_model_that_cannot_be_deleted_stays_listed(monkeypatch, window, models):
+    from PySide6.QtWidgets import QMessageBox
+    errors = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.Yes)
+    monkeypatch.setattr(QMessageBox, "critical", lambda *a: errors.append(a[2]))
+
+    def refuse(self, missing_ok=False):
+        raise PermissionError(13, "Permission denied", str(self))
+    window.show_models()
+    with monkeypatch.context() as m:
+        m.setattr(Path, "unlink", refuse)
+        window.models_window.rows[0][1].click()
+    assert "Permission denied" in errors[0]
+    assert [m.file for m, _ in window.models_window.rows] == [eng.SW_6STEM]
+
+
+def test_models_cannot_be_deleted_during_a_split(monkeypatch, window, models, song, tmp_path):
+    from PySide6.QtWidgets import QMessageBox
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: asked.append(a) or QMessageBox.Yes)
+    fake = FakeSeparator()
+    fake.started = lambda: time.sleep(0.05)
+    monkeypatch.setattr(eng.Engine, "_get_separator", lambda *a: fake)
+    window._set_out_dir(tmp_path / "stems")
+    window.preset_cb.setCurrentIndex(window.preset_cb.findData("sw6"))
+    window.add_files([song])
+    window.show_models()
+    w = window.models_window
+    assert w.rows[0][1].isEnabled()
+    window.start()
+    assert not w.rows[0][1].isEnabled() and "being split" in w.note.text()
+    w.delete(w.rows[0][0])
+    assert not asked and eng.SW_6STEM in models.names()
+    models.add({"custom.ckpt": 7})              # downloaded for this split
+    wait_for(lambda: not window.worker)
+    assert [b.isEnabled() for _, b in w.rows] == [True, True]
+
+
+def test_models_window_without_its_folder(monkeypatch, window, tmp_path):
+    (tmp_path / "file").write_bytes(b"")
+    monkeypatch.setenv("STEMSPLITTER_MODELS", str(tmp_path / "file" / "models"))
+    window.show_models()
+    assert any("can't be opened" in t for t in texts_in(window.models_window))

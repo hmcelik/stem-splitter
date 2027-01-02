@@ -13,6 +13,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -121,6 +122,49 @@ DEREVERB_MODEL = "dereverb_mel_band_roformer_anvuew_sdr_19.1729.ckpt"  # vocal -
 DRUMSEP_MODEL = "MDX23C-DrumSep-aufr33-jarredou.ckpt"                 # drums -> kit pieces
 DRUM_PIECES = {"kick": "kick", "snare": "snare", "toms": "toms", "hh": "hi-hat",
                "ride": "ride", "crash": "crash"}
+
+# What each model's download consists of besides the file it is named after, as in audio-separator's lists.
+MODEL_FILES: dict[str, tuple[str, ...]] = {
+    SW_6STEM: ("BS-Roformer-SW.yaml",),
+    DEMUCS_FT: ("f7e0c4bc-ba3fe64a.th", "d12395a8-e57c48e6.th", "92cfc3b6-ef3bcb9c.th", "04573f0d-f3cf25b2.th"),
+    "model_bs_roformer_ep_317_sdr_12.9755.ckpt": ("model_bs_roformer_ep_317_sdr_12.9755.yaml",),
+    "bs_roformer_vocals_resurrection_unwa.ckpt": ("config_bs_roformer_vocals_resurrection_unwa.yaml",),
+    "mel_band_roformer_vocals_becruily.ckpt": ("config_mel_band_roformer_vocals_becruily.yaml",),
+    "mel_band_roformer_vocals_fv4_gabox.ckpt": ("config_mel_band_roformer_vocals_gabox.yaml",),
+    KARAOKE_MODEL: ("config_bs_roformer_karaoke_frazer_becruily.yaml",),
+    DEREVERB_MODEL: ("dereverb_mel_band_roformer_anvuew.yaml",),
+    DRUMSEP_MODEL: ("config_drumsep_mdx23c.yaml",),
+}
+MODEL_EXTENSIONS = {".ckpt", ".pth", ".th", ".pt", ".onnx", ".safetensors"}
+
+
+@dataclass(frozen=True)
+class DownloadedModel:
+    file: str                   # what the model is loaded by
+    paths: tuple[Path, ...]     # all its files, also of a download that broke off
+    size: int                   # bytes
+
+    def delete(self):
+        """The next split that needs the model downloads it again."""
+        for p in self.paths:
+            p.unlink(missing_ok=True)
+
+
+def downloaded_models() -> list[DownloadedModel]:
+    """The models on this computer: the app's own first, then others, such as from --vocal-model."""
+    sizes = {p: p.stat().st_size for p in models_dir().iterdir() if p.is_file()}
+    groups: dict[str, list[Path]] = {file: [] for file in MODEL_FILES}
+    owner = {name: file for file, others in MODEL_FILES.items() for name in (file, *others)}
+    for p in sorted(sizes):
+        name = re.sub(r"\.\d+\.partial$", "", p.name)      # left behind when the app was killed
+        if name in owner:
+            groups[owner[name]].append(p)
+        elif Path(name).suffix.lower() in MODEL_EXTENSIONS:
+            groups.setdefault(name, []).append(p)
+    # A small config file alone is no model.
+    return [DownloadedModel(file, tuple(paths), sum(sizes[p] for p in paths)) for file, paths in groups.items()
+            if any(not re.search(r"\.yaml(\.\d+\.partial)?$", p.name) for p in paths)]
+
 
 # Names of the stems for the window. In the files' names they stay English.
 STEM_NAMES = (
